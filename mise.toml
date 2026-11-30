@@ -1,0 +1,72 @@
+min_version = "2026.11.12"
+
+# Every tool this project uses is pinned here, even if it's also installed globally:
+# a fresh clone plus `mise install` must be enough.
+
+[settings]
+# Rust's version comes from rust-toolchain.toml (the single source of truth, also read by
+# rustup and IDEs). Without this, a global `rust` entry would override that file, because
+# mise sets RUSTUP_TOOLCHAIN.
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tools]
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
+# Compiler cache; wired up in .cargo/config.toml.
+sccache = "latest"
+
+# bacon isn't in the mise registry, and its release zip holds one directory per target.
+# Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
+# another platform's binary. (Fallback if this breaks: "cargo:bacon", built from source.)
+[tools."github:Canop/bacon"]
+version = "3.26.0"
+
+[tools."github:Canop/bacon".platforms]
+linux-x64 = { bin_path = "x86_64-unknown-linux-musl" }
+linux-arm64 = { bin_path = "aarch64-unknown-linux-musl" }
+macos-x64 = { bin_path = "x86_64-apple-darwin" }
+macos-arm64 = { bin_path = "aarch64-apple-darwin" }
+windows-x64 = { bin_path = "x86_64-pc-windows-gnu" }
+
+# sccache settings, mirrored from .cargo/config.toml so they're set for anything run under mise,
+# not only cargo. A variable set here overrides cargo's [env], so keep the two in sync.
+[env]
+RUSTC_WRAPPER = "sccache"
+# Where sccache runs the compiles it can cache:
+# - 0 (server-side, sccache's default): through the shared sccache server. Its CPU-count job limit
+#   covers all builds using that server, so parallel builds can queue behind each other.
+# - 1 (client-side, which sccache recommends): in each build's own sccache processes; the server
+#   only handles the cache and stats. Builds don't share a job limit, so they don't queue behind
+#   each other, but together they can use more CPU and memory.
+# In both modes, compiles it can't cache (such as incremental ones, cargo's dev default for our
+# own crates) skip the server's limit, and cargo's own job limit still applies to each build.
+SCCACHE_CLIENT_SIDE = "0"
+
+# Task bodies are plain cargo commands so they run the same in any shell on any OS.
+
+[tasks.build]
+description = "Build the tool"
+run = "cargo build"
+
+[tasks.check]
+description = "Type-check everything, including tests"
+run = "cargo check --all-targets"
+
+[tasks.test]
+description = "Run all tests with nextest"
+run = "cargo nextest run --no-tests=pass"
+
+[tasks.fmt]
+description = "Format the code"
+run = "cargo fmt"
+
+[tasks.lint]
+description = "Run clippy on everything, including tests"
+run = "cargo clippy --all-targets"
+
+[tasks.dev]
+description = "Watch and re-check on save (bacon)"
+run = "bacon"
+
+[tasks.run]
+description = "Run vscode-worktrees; args after `--` go to the binary"
+run = "cargo run --"

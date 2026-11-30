@@ -1,0 +1,4 @@
+[toolchain]
+channel = "1.100.0"
+# The default profile includes clippy and rustfmt (used by `mise run lint` / `mise run fmt`).
+profile = "default"

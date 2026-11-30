@@ -1,0 +1,25 @@
+[package]
+name = "vscode-worktrees"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+
+[dependencies]
+jsonc-parser = { version = "0.34.0", features = ["cst"] }
+
+# `unsafe` is denied everywhere; a module that genuinely needs it opts in with
+# `#![allow(unsafe_code)]` and a `// SAFETY:` comment on every block.
+[lints.rust]
+unsafe_code = "deny"
+
+# `correctness` lints (almost certainly bugs) are errors and the rest warn. `all` is Clippy's
+# default set; it includes `correctness`, so it needs the lower priority (lower applies first).
+# `cargo` isn't in `all`; it checks package metadata and dependencies. Every group stays below 0,
+# the default, so settings for single lints override them.
+[lints.clippy]
+all = { level = "warn", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Checks the `// SAFETY:` rule above.
+undocumented_unsafe_blocks = "warn"

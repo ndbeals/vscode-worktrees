@@ -1,0 +1,17 @@
+# sccache (pinned in mise.toml) caches compiled crates in one machine-wide cache (sccache's
+# default directory), shared by every checkout and worktree. Each worktree keeps its own target/,
+# so cargo's build-directory lock never makes parallel builds wait on each other; don't point
+# worktrees at a shared CARGO_TARGET_DIR.
+[build]
+rustc-wrapper = "sccache"
+
+[env]
+# Where sccache runs the compiles it can cache:
+# - 0 (server-side, sccache's default): through the shared sccache server. Its CPU-count job limit
+#   covers all builds using that server, so parallel builds can queue behind each other.
+# - 1 (client-side, which sccache recommends): in each build's own sccache processes; the server
+#   only handles the cache and stats. Builds don't share a job limit, so they don't queue behind
+#   each other, but together they can use more CPU and memory.
+# In both modes, compiles it can't cache (such as incremental ones, cargo's dev default for our
+# own crates) skip the server's limit, and cargo's own job limit still applies to each build.
+SCCACHE_CLIENT_SIDE = "0"
