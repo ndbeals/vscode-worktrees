@@ -136,9 +136,10 @@ pub enum Commands {
   sets up Ctrl+C before anything that could create the workspace file.
 - **Errors:** each moves to the code that returns it. `vscode_worktrees::cli::folder` goes to `app.rs`,
   `vscode_worktrees::cli::ctrl_c` to `watch` and `vscode_worktrees::cli::completion` to `completion`. No codes change.
-- **Sync code:** `sync`, `completion` and `app::start` run directly in `block_on`, because nothing
-  else is running there. The watch loop still runs each sync through `smol::unblock`. **Changed by
-  the user:** `sync` and `app::start` were async and used `smol::unblock` at first.
+- **Sync code:** `sync`, `completion`, `app::start` and each of the watch loop's syncs run directly
+  in `block_on`, because nothing else needs to run there at the same time. **Changed by the user:**
+  all of these except `completion` used `smol::unblock` at first, and `sync` and `app::start` were
+  async.
 - **Output flags:** `OutputFlags` has the six flags other than `-w`, and `settings()`.
   `logging::init` takes it instead of `Cli`. **Changed by the user:** `raw_settings` is
   removed. Output is only set up after parsing.

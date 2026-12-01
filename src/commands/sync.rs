@@ -20,13 +20,21 @@ impl RunWith<Context> for SyncOnce {
         let synced = sync(&target)?;
 
         let changed = synced.changed();
+        let listed = synced.listed;
+        let added = synced.added.len();
+        let marked = synced.marked.len();
+        let removed = synced.removed.len();
         report_sync(synced);
         if !changed {
             let name = file_name(&target.file);
             let file = target.file;
-            output::event(&Event::UpToDate { name, file });
+            output::event(&Event::UpToDate { name, file, listed });
         }
-        output::event(&Event::Done { changed });
+        output::event(&Event::Done {
+            added,
+            marked,
+            removed,
+        });
         Ok(())
     }
 }

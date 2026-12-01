@@ -14,6 +14,7 @@ use tracing::{debug, trace};
 
 use crate::system::paths::Place;
 use crate::system::repo::{CheckError, Snapshot, State, Worktree};
+use crate::ui::event::{Entry, Removal};
 use crate::ui::report::ParseError;
 
 /// Marks an entry that `vscode-worktrees` can remove once its worktree is gone. Only `true` counts.
@@ -53,9 +54,11 @@ enum FoldersError {
 #[derive(Debug, Default)]
 pub struct Synced {
     pub text: String,
-    pub added: Vec<String>,
-    pub marked: Vec<String>,
-    pub removed: Vec<String>,
+    pub added: Vec<Entry>,
+    pub marked: Vec<Entry>,
+    pub removed: Vec<(Entry, Removal)>,
+    /// How many of the repo's live worktrees have an entry now.
+    pub listed: usize,
     pub warnings: Vec<Report>,
 }
 
@@ -101,11 +104,17 @@ pub fn sync_folders(
         };
 
         if let Some(index) = matches(|state| matches!(state, State::Live)) {
-            listed.push(&repo.worktrees[index].place);
+            let worktree = &repo.worktrees[index];
+            // It can have more than one entry.
+            if !listed.iter().any(|place| place.same(&worktree.place)) {
+                listed.push(&worktree.place);
+                synced.listed += 1;
+            }
             if mark(&entry) {
                 let reason = "it's a live worktree without a marker";
                 debug!(path, reason, "marked entry");
-                synced.marked.push(path);
+                let branch = worktree.branch.clone();
+                synced.marked.push(Entry { path, branch });
             } else {
                 trace!(path, reason = "it's a live worktree", "kept entry");
             }
@@ -127,14 +136,19 @@ pub fn sync_folders(
             (Some(claude_worktrees), Some(parent)) => parent.same(claude_worktrees),
             _ => false,
         };
-        // Why to remove it, or why to keep it.
-        let decision = if matches(|state| matches!(state, State::Gone)).is_some() {
-            Ok("git lists its worktree as gone")
+        let gone = matches(|state| matches!(state, State::Gone));
+        // Why to remove it, for logs and for the user, or why to keep it.
+        let decision = if gone.is_some() {
+            Ok(("git lists its worktree as gone", Removal::WorktreeGone))
         } else if in_claude_worktrees() {
-            Ok("it's in .claude/worktrees, but isn't a live worktree")
+            let reason = "it's in .claude/worktrees, but isn't a live worktree";
+            Ok((reason, Removal::NotLive))
         } else if is_marked(&entry) {
             match other_repo(&place) {
-                State::Gone => Ok("it's marked, and its worktree is gone"),
+                State::Gone => Ok((
+                    "it's marked, and its worktree is gone",
+                    Removal::WorktreeGone,
+                )),
                 State::Live => Err("it's another repo's live worktree"),
                 State::Unknown(source) => {
                     let path = path.clone();
@@ -147,10 +161,11 @@ pub fn sync_folders(
             Err("it belongs to the user")
         };
         match decision {
-            Ok(reason) => {
+            Ok((reason, removal)) => {
                 debug!(path, reason, "removed entry");
                 entry.remove();
-                synced.removed.push(path);
+                let branch = gone.and_then(|index| repo.worktrees[index].branch.clone());
+                synced.removed.push((Entry { path, branch }, removal));
             }
             Err(reason) => trace!(path, reason, "kept entry"),
         }
@@ -173,7 +188,9 @@ pub fn sync_folders(
         ]));
         let reason = "it's a live worktree that wasn't listed";
         debug!(path, reason, "added entry");
-        synced.added.push(path);
+        let branch = worktree.branch.clone();
+        synced.added.push(Entry { path, branch });
+        synced.listed += 1;
     }
 
     // This moves the errors out of `repo`, so it has to be last. Their warnings still go first.
@@ -266,6 +283,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::link_dir;
+    use crate::ui::logging::capture;
     use crate::ui::report::{self, value};
 
     const ONLY_ROOT: &str =
@@ -285,6 +303,7 @@ mod tests {
             .map(|(path, state)| Worktree {
                 place: place(path),
                 state,
+                branch: None,
             })
             .collect();
         Snapshot {
@@ -304,6 +323,22 @@ mod tests {
     fn sync(text: &str, live: &[&str]) -> Synced {
         let live = live.iter().map(|path| (*path, State::Live)).collect();
         sync_with(text, live, || State::Gone)
+    }
+
+    fn entry(path: &str, branch: Option<&str>) -> Entry {
+        Entry {
+            path: path.to_owned(),
+            branch: branch.map(str::to_owned),
+        }
+    }
+
+    fn paths(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.path.as_str()).collect()
+    }
+
+    fn removed(synced: &Synced) -> Vec<&str> {
+        let removed = synced.removed.iter();
+        removed.map(|(entry, _)| entry.path.as_str()).collect()
     }
 
     /// Checks that there's one warning, with `denied` only as its cause.
@@ -332,7 +367,10 @@ mod tests {
              \t\t{\n\t\t\t\"path\": \".claude/worktrees/b\",\n\t\t\t\"vscode-worktrees-managed\": true\n\t\t}\n\
              \t],\n\t\"settings\": {}\n}"
         );
-        assert_eq!(synced.added, [".claude/worktrees/a", ".claude/worktrees/b"]);
+        assert_eq!(
+            paths(&synced.added),
+            [".claude/worktrees/a", ".claude/worktrees/b"]
+        );
     }
 
     #[test]
@@ -348,15 +386,15 @@ mod tests {
     #[test]
     fn a_worktree_outside_the_repo_gets_its_full_path() {
         let synced = sync(ONLY_ROOT, &["/elsewhere/a"]);
-        assert_eq!(synced.added, ["/elsewhere/a"]);
+        assert_eq!(paths(&synced.added), ["/elsewhere/a"]);
     }
 
     #[test]
     fn recognizes_a_listed_worktree_however_its_path_is_written() {
         let text = r#"{"folders": [{"path": "./.claude/x/../worktrees/a/"}, {"path": "/repo/b"}]}"#;
         let synced = sync(text, &["/repo/.claude/worktrees/a", "/repo/b", "/repo/c"]);
-        assert_eq!(synced.added, ["c"]);
-        assert_eq!(synced.removed, [] as [&str; 0]);
+        assert_eq!(paths(&synced.added), ["c"]);
+        assert_eq!(removed(&synced), [] as [&str; 0]);
     }
 
     #[cfg(windows)]
@@ -367,8 +405,8 @@ mod tests {
             text,
             &["/repo/.claude/worktrees/a", "/repo/.claude/worktrees/b"],
         );
-        assert_eq!(synced.added, [".claude/worktrees/b"]);
-        assert_eq!(synced.removed, [] as [&str; 0]);
+        assert_eq!(paths(&synced.added), [".claude/worktrees/b"]);
+        assert_eq!(removed(&synced), [] as [&str; 0]);
     }
 
     #[test]
@@ -383,7 +421,7 @@ mod tests {
 	]
 }"#;
         let synced = sync(text, &[]);
-        assert_eq!(synced.removed, [".claude/worktrees/gone"]);
+        assert_eq!(removed(&synced), [".claude/worktrees/gone"]);
         assert_eq!(
             synced.text,
             text.replace("\t\t{ \"path\": \".claude/worktrees/gone\" },\n", "")
@@ -401,7 +439,7 @@ mod tests {
 }
 "#;
         let synced = sync(text, &["/repo/a"]);
-        assert_eq!(synced.added, ["a"]);
+        assert_eq!(paths(&synced.added), ["a"]);
         for kept in [
             "// my folders",
             r#"{ "path": ".", "name": "main" }"#,
@@ -411,7 +449,7 @@ mod tests {
             assert!(synced.text.contains(kept), "lost {kept}:\n{}", synced.text);
         }
         let again = sync(&synced.text, &["/repo/a"]);
-        assert_eq!(again.added, [] as [&str; 0]);
+        assert_eq!(paths(&again.added), [] as [&str; 0]);
     }
 
     #[test]
@@ -491,7 +529,7 @@ mod tests {
             synced.text,
             r#"{"folders": [{ "path": "a", "vscode-worktrees-managed": true, "name": "A" }, /* why */ { "path": "./a", "vscode-worktrees-managed": true, }]}"#
         );
-        assert_eq!(synced.marked, ["a", "./a"]);
+        assert_eq!(paths(&synced.marked), ["a", "./a"]);
         assert!(synced.added.is_empty() && synced.changed());
 
         let multiline = "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\" // mine\n\t\t}\n\t]\n}";
@@ -508,8 +546,91 @@ mod tests {
     #[test]
     fn a_worktree_git_lists_twice_is_added_once() {
         let first = sync(ONLY_ROOT, &["a", "./a"]);
-        assert_eq!(first.added, ["a"]);
+        assert_eq!(paths(&first.added), ["a"]);
         assert!(!sync(&first.text, &["a", "./a"]).changed());
+    }
+
+    #[test]
+    fn changed_entries_have_their_worktrees_branch() {
+        let text = r#"{"folders": [
+        { "path": "old" },
+        { "path": "../gone" },
+        { "path": "../unlisted", "vscode-worktrees-managed": true }
+    ]}"#;
+        let mut repo = repo(vec![
+            ("new", State::Live),
+            ("detached", State::Live),
+            ("old", State::Live),
+            ("../gone", State::Gone),
+        ]);
+        for (index, branch) in [(0, "fix/new"), (2, "fix/old"), (3, "fix/gone")] {
+            repo.worktrees[index].branch = Some(branch.to_owned());
+        }
+        let synced = sync_folders(text, file(), &place("."), repo, &|_| State::Gone).unwrap();
+        assert_eq!(
+            synced.added,
+            [entry("new", Some("fix/new")), entry("detached", None)]
+        );
+        assert_eq!(synced.marked, [entry("old", Some("fix/old"))]);
+        let gone = entry("../gone", Some("fix/gone"));
+        let unlisted = entry("../unlisted", None);
+        assert_eq!(
+            synced.removed,
+            [gone, unlisted].map(|entry| (entry, Removal::WorktreeGone))
+        );
+    }
+
+    #[test]
+    fn says_why_each_entry_was_removed() {
+        let cases = [
+            (
+                ".claude/worktrees/gone",
+                Removal::WorktreeGone,
+                "git lists its worktree as gone",
+            ),
+            (
+                ".claude/worktrees/left",
+                Removal::NotLive,
+                "it's in .claude/worktrees, but isn't a live worktree",
+            ),
+            (
+                "../old",
+                Removal::WorktreeGone,
+                "it's marked, and its worktree is gone",
+            ),
+        ];
+        for (path, reason, log) in cases {
+            let text = format!(r#"{{"folders": [{{ "path": "{path}", "vscode-worktrees-managed": true }}]}}"#);
+            let gone = vec![(".claude/worktrees/gone", State::Gone)];
+            let (synced, logs) = capture(|| sync_with(&text, gone, || State::Gone));
+            assert_eq!(synced.removed, [(entry(path, None), reason)]);
+            assert!(logs.contains(log), "no {log}:\n{logs}");
+        }
+    }
+
+    #[test]
+    fn counts_each_live_worktree_with_an_entry_once() {
+        let text = r#"{"folders": [
+        { "path": "." },
+        { "path": "../mine" },
+        { "path": "../other-repos", "vscode-worktrees-managed": true },
+        { "path": "../unknown", "vscode-worktrees-managed": true },
+        { "path": "a" },
+        { "path": "b" },
+        { "path": "./a" }
+    ]}"#;
+        let count = |text: &str, live: &[&str]| {
+            let mut worktrees: Vec<_> = live.iter().map(|path| (*path, State::Live)).collect();
+            worktrees.extend([("../unknown", denied()), ("../gone", State::Gone)]);
+            let synced = sync_with(text, worktrees, || State::Live);
+            (synced.added.len(), synced.listed, synced.text)
+        };
+        assert_eq!(count(text, &[]).1, 0);
+        assert_eq!(count(text, &["a"]).1, 1);
+        let (added, listed, text) = count(text, &["a", "b", "c", "./c"]);
+        assert_eq!((added, listed), (1, 3));
+        let (added, listed, _) = count(&text, &["a", "b", "c", "./c"]);
+        assert_eq!((added, listed), (0, 3));
     }
 
     #[test]
@@ -534,7 +655,7 @@ mod tests {
         let text =
             r#"{"folders": [{ "path": "../mine" }, { "path": "../old", "vscode-worktrees-managed": true }]}"#;
         let synced = sync(text, &[]);
-        assert_eq!(synced.removed, ["../old"]);
+        assert_eq!(removed(&synced), ["../old"]);
         assert_eq!(folder_paths(&synced.text, file()).unwrap(), ["../mine"]);
         // Added again by the user, so it has no marker.
         assert!(!sync(r#"{"folders": [{ "path": "../old" }]}"#, &[]).changed());
@@ -554,7 +675,7 @@ mod tests {
     fn removes_an_unmarked_entry_git_still_lists_as_gone() {
         let text = r#"{"folders": [{ "path": "../gone" }]}"#;
         let synced = sync_with(text, vec![("../gone", State::Gone)], || State::Live);
-        assert_eq!(synced.removed, ["../gone"]);
+        assert_eq!(removed(&synced), ["../gone"]);
     }
 
     #[test]
@@ -566,7 +687,7 @@ mod tests {
         ] {
             let worktrees = vec![("../u", denied()), ("new", State::Live)];
             let synced = sync_with(text, worktrees, || State::Gone);
-            assert_eq!(synced.added, ["new"]);
+            assert_eq!(paths(&synced.added), ["new"]);
             assert!(synced.marked.is_empty() && synced.removed.is_empty());
             let path = place("../u").path().display().to_string();
             assert_denied(&synced.warnings, "vscode_worktrees::sync::worktree_unknown", &path);
@@ -580,8 +701,8 @@ mod tests {
         { "path": ".claude/worktrees/bad\u0000path" }
     ]}"#;
         let synced = sync(text, &["new"]);
-        assert_eq!(synced.added, ["new"]);
-        assert_eq!(synced.removed, [] as [&str; 0]);
+        assert_eq!(paths(&synced.added), ["new"]);
+        assert_eq!(removed(&synced), [] as [&str; 0]);
         assert_eq!(synced.warnings.len(), 2);
         for warning in &synced.warnings {
             let warning = value(&**warning);
@@ -604,13 +725,14 @@ mod tests {
             worktrees: vec![Worktree {
                 place: at("wt"),
                 state: State::Live,
+                branch: None,
             }],
         };
         let text = r#"{"folders": [{ "path": "link" }]}"#;
         let synced = sync_folders(text, file(), &at("."), repo, &|_| State::Gone).unwrap();
         assert_eq!(
-            (synced.added.len(), synced.marked),
-            (0, vec!["link".to_owned()])
+            (synced.added.len(), paths(&synced.marked)),
+            (0, vec!["link"])
         );
     }
 
@@ -622,8 +744,8 @@ mod tests {
     ]}"#;
         let repo = repo(vec![("a", State::Live)]);
         let synced = sync_folders(text, file(), &place("/ws"), repo, &|_| State::Gone).unwrap();
-        assert_eq!(synced.added, ["/repo/a"]);
-        assert_eq!(synced.removed, ["../repo/.claude/worktrees/gone"]);
+        assert_eq!(paths(&synced.added), ["/repo/a"]);
+        assert_eq!(removed(&synced), ["../repo/.claude/worktrees/gone"]);
     }
 
     #[test]
@@ -658,10 +780,12 @@ mod tests {
             worktrees: vec![Worktree {
                 place: odd,
                 state: State::Live,
+                branch: None,
             }],
         };
         let synced = sync_folders(ONLY_ROOT, file(), &place("."), repo, &|_| State::Gone).unwrap();
         assert!(!synced.changed());
+        assert_eq!(synced.listed, 0);
         assert_eq!(synced.warnings.len(), 1);
         assert_eq!(value(&*synced.warnings[0])["code"], "vscode_worktrees::sync::not_utf8");
     }

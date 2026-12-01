@@ -119,6 +119,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TestRepo, git};
+    use crate::ui::event::{Entry, Removal};
     use crate::ui::report::value;
 
     const EMPTY: &str = "{\n\t\"folders\": [],\n\t\"settings\": {}\n}\n";
@@ -183,7 +184,14 @@ mod tests {
         sync(&target).unwrap();
         fs::remove_file(repo.root.join("left/.git")).unwrap();
         git(&repo.root, &["worktree", "prune", "--expire=now"]);
-        assert_eq!(sync(&target).unwrap().removed, ["left"]);
+        let left = Entry {
+            path: "left".to_owned(),
+            branch: None,
+        };
+        assert_eq!(
+            sync(&target).unwrap().removed,
+            [(left, Removal::WorktreeGone)]
+        );
         assert!(repo.root.join("left").is_dir());
     }
 

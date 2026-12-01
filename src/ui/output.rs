@@ -9,7 +9,7 @@ use anstream::{AutoStream, ColorChoice};
 use miette::{Diagnostic, LabeledSpan, Report, Severity, SourceCode};
 
 use crate::ui::event::Event;
-use crate::ui::report;
+use crate::ui::{logging, report};
 
 static JSON: AtomicBool = AtomicBool::new(false);
 static QUIET: AtomicBool = AtomicBool::new(false);
@@ -36,7 +36,7 @@ pub fn configure(settings: Settings) {
     choice.write_global();
 }
 
-/// Prints an event to stdout, unless output is quiet.
+/// Prints an event to stdout with a timestamp, unless output is quiet.
 pub fn event(event: &Event) {
     #[cfg(test)]
     if captured(|| Line::Event(event.clone())) {
@@ -45,10 +45,15 @@ pub fn event(event: &Event) {
     if QUIET.load(Ordering::Relaxed) {
         return;
     }
+    let time = logging::timestamp();
     if JSON.load(Ordering::Relaxed) {
-        write(io::stdout(), &format!("{}\n", event.json()));
+        write(io::stdout(), &format!("{}\n", event.json(&time)));
     } else {
-        write(anstream::stdout(), &format!("{}\n", event.human()));
+        let event = event.human();
+        write(
+            anstream::stdout(),
+            &format!("\x1b[2m{time}\x1b[0m {event}\n"),
+        );
     }
 }
 

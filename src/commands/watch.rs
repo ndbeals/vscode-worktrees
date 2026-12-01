@@ -1,7 +1,5 @@
 //! `vscode-worktrees watch`.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
 use miette::{Diagnostic, Result};
 use thiserror::Error;
 use usage_rs::{Args, RunAsyncWith};
@@ -38,13 +36,13 @@ impl RunAsyncWith<Context> for Watch {
 
         let target = app::start(context, "watch")?;
         let (changed, changes) = smol::channel::bounded(1);
-        let watcher = Arc::new(Mutex::new(None));
+        // It's never read, but it only watches until it's dropped.
+        let mut _watcher = None;
         let sync = move || {
             // Start this before the sync, so that every change is seen by one of them.
             let failed = match git_watch::start(&target.root, changed.clone()) {
                 Ok(new) => {
-                    let mut watcher = watcher.lock().unwrap_or_else(PoisonError::into_inner);
-                    *watcher = Some(new);
+                    _watcher = Some(new);
                     None
                 }
                 Err(error) => Some(error),

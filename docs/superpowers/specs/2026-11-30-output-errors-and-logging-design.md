@@ -53,8 +53,9 @@ Make `vscode-worktrees`' output clearer for people, and make `vscode-worktrees` 
 - miette's `JSONReportHandler` must create every JSON report: errors, warnings and panics.
   `serde_json`, which is already a dependency, can be used anywhere, including on the handler's
   output. It writes the stdout events.
-- Everything in `CLAUDE.md` still applies, including Windows, Linux and macOS support, blocking work
-  through `smol::unblock`, and failed reads never removing entries.
+- Everything in `CLAUDE.md` still applies, including Windows, Linux and macOS support, and failed
+  reads never removing entries. **Changed by the user:** this also listed running blocking work
+  through `smol::unblock`, but that rule was removed.
 
 These were checked in the crates' source:
 
@@ -132,19 +133,24 @@ Rust version, using stand-ins for miette's types.
 ### Normal output
 
 ```
-using   repo.code-workspace (open in VS Code)
-added   .claude/worktrees/feature-a
-success. exiting
+2026-12-01T21:44:00.591718Z using   repo.code-workspace (open in VS Code)
+2026-12-01T21:44:00.612012Z added   .claude/worktrees/feature-a [feature-a] (wasn't listed)
+2026-12-01T21:44:00.612366Z success 1 added, exiting
 ```
 
-- A successful single run always ends with `success. exiting`, whether or not anything changed. A
-  failed one never prints it. If nothing changed, `<name> is already up to date` still comes first.
-- In watch mode, Ctrl+C ends with `stopped. exiting` and exit code 0. **(call)** If watch mode stops
-  because of an error, only the error is printed.
-- `created`, `added` and `success` are green, `using`, `open` and `marked` are cyan, and `removed`
-  is yellow. Red is only for errors. **(call)** Only the first word is coloured, `stopped` is cyan
-  too, and the other messages have no colour.
-- Columns are padded to line up, as today.
+- [The event messages design](2026-12-01-event-messages-design.md) has the wording of every
+  message.
+- A successful single run always ends with a `success` line, such as `success 1 added, exiting`. A
+  failed one never prints it. If nothing changed, it's `success no changes, exiting`, and
+  `checked <name> (no changes, 3 worktrees listed)` still comes first.
+- In watch mode, Ctrl+C ends with `stopped watch ended, exiting` and exit code 0. **(call)** If
+  watch mode stops because of an error, only the error is printed.
+- `created`, `added`, `success` and `resumed` are green, `using`, `open`, `marked`, `checked` and
+  `stopped` are cyan, and `removed` and `ignored` are yellow. Red is only for errors. Apart from the
+  dimmed timestamp, only the type is coloured.
+- Each line is `<timestamp> <type><padding> <message>`. The timestamp has the same format as in
+  logs. The type is a word of up to 7 letters, padded so messages line up, and the message doesn't
+  repeat it. Types are only for text: the one for `done` is `success`, for example.
 
 **(call)** `anstream`'s rules decide colour for everything except what `usage-rs` prints itself,
 separately for stdout and stderr.
@@ -156,8 +162,9 @@ colours on stderr.
 
 ### JSON events
 
-Every event has `event` and `message`. `message` is the same wording as the normal output, without
-colours and with single spaces instead of column padding. Both modes get it from the same event.
+Every event has `timestamp`, `event` and `message`. `timestamp` has the same name and format as in
+JSON logs. `message` is the same as in the normal output, without the timestamp, type or colours.
+Both modes get it from the same event.
 
 | `event` | When | Other fields |
 |---|---|---|
@@ -172,9 +179,9 @@ colours and with single spaces instead of column padding. Both modes get it from
 | `stopped` | Ctrl+C stopped watch mode | |
 
 ```json
-{"event":"using","message":"using repo.code-workspace (open in VS Code)","file":"repo.code-workspace","reason":"open"}
-{"event":"added","message":"added .claude/worktrees/feature-a","path":".claude/worktrees/feature-a"}
-{"event":"done","message":"success. exiting","changed":true}
+{"timestamp":"2026-12-01T21:44:00.591718Z","event":"using","message":"repo.code-workspace (open in VS Code)","file":"repo.code-workspace","reason":"open"}
+{"timestamp":"2026-12-01T21:44:00.612012Z","event":"added","message":".claude/worktrees/feature-a [feature-a] (wasn't listed)","path":".claude/worktrees/feature-a"}
+{"timestamp":"2026-12-01T21:44:00.612366Z","event":"done","message":"1 added, exiting","changed":true}
 ```
 
 - Without `-q`, `done` is always the last stdout line of a successful single run, and `stopped` is
@@ -307,8 +314,9 @@ setting up logging come before anything else.
 - `RUST_LOG` only applies without `-v`, and can also show other crates' logs. **(call)** If it's
   empty, it's ignored. If it isn't valid, `vscode-worktrees` prints a warning report and uses the default.
 - JSON logs never have colour. Pretty logs follow the colour rule above.
-- **(call)** Use events, not spans. Work moves between threads through `smol::unblock`, and spans
-  don't follow it by themselves. Put paths and other values in fields, not in the message.
+- **(call)** Use events, not spans. When this was decided, work moved between threads through
+  `smol::unblock`, and spans don't follow it by themselves. Put paths and other values in fields,
+  not in the message.
 - **(call)** Pure code can log too, but log calls must never affect what it returns.
 
 What to log **(call)**:

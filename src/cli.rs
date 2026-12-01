@@ -16,6 +16,9 @@ pub struct Cli {
     pub workspace: Option<String>,
     #[usage(flatten)]
     pub output: OutputFlags,
+    /// Print help: -h for short help, --help for full help
+    #[usage(short = 'h', long, global, action = usage_rs::ArgAction::Help)]
+    pub help: bool,
     #[usage(subcommand)]
     pub command: Option<Commands>,
 }

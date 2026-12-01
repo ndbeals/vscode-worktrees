@@ -77,6 +77,8 @@ Flags, before or after the subcommand: `-w` names a new file, `--json` is for pr
   `vscode-worktrees completion <shell>` works anywhere, and only writes a file (the shell's completion script)
   with `--install`. Tests never use `--install`, because it writes to the real user folders. `vscode-worktrees`
   never changes `.gitignore`, and never creates, changes or removes worktrees.
+- Branches are only for messages, and are only read for this repo's worktrees. A failed branch read
+  is only logged. It never gives a warning, fails a sync or changes an entry.
 - The file is JSONC. Edit it through `jsonc-parser`'s CST so comments, formatting and settings
   survive; never parse and re-serialize it. A one-line entry is marked through its raw `path` value,
   because `append` would spread it over several lines.
@@ -99,6 +101,9 @@ Flags, before or after the subcommand: `-w` names a new file, `--json` is for pr
 - Event names, their fields and error codes are an interface for programs that call `vscode-worktrees`. Adding
   one is fine, but changing or removing one is a breaking change. Messages, help and log contents
   can change at any time.
+- Text events are `<timestamp> <type><padding> <message>`. The timestamp is the same as in logs. The
+  type is a word of up to 7 letters, and the message doesn't repeat it. JSON events have the same
+  message, put the time in `timestamp` like JSON logs, and use `event` instead of the type.
 - Print our own output through `src/ui/output.rs`, never with a print macro, which can panic if a
   stream is closed.
 - Send events and warnings with `output::event` and `output::warn`. Don't pass callbacks or

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::{fs, io};
 
 use gix::discover::upwards::Error as DiscoverError;
+use gix::worktree::Proxy;
 use miette::{Diagnostic, Result};
 use thiserror::Error;
 use tracing::debug;
@@ -35,6 +36,8 @@ impl State {
 pub struct Worktree {
     pub place: Place,
     pub state: State,
+    /// The short name of its branch, if it has one and it could be read. It's only for messages.
+    pub branch: Option<String>,
 }
 
 /// What git says about a repo's checkouts.
@@ -153,8 +156,8 @@ pub fn snapshot(root: &Path) -> Result<Snapshot> {
     let main = repo
         .main_repo()
         .map_err(|e| unreadable(root, git_error(&e)))?;
-    let worktrees = list_worktrees(&repo)?;
-    for Worktree { place, state } in &worktrees {
+    let worktrees = list_worktrees(&repo, |proxy| read_branch(&repo, proxy))?;
+    for Worktree { place, state, .. } in &worktrees {
         let (path, state) = (place.path().display(), state.label());
         debug!(%path, state, "found worktree");
     }
@@ -197,7 +200,7 @@ pub fn checkout_state(folder: &Place) -> State {
 
     let listed = gix::open(folder.path())
         .map_err(|e| unreadable(folder.path(), git_error(&e)))
-        .and_then(|repo| list_worktrees(&repo));
+        .and_then(|repo| list_worktrees(&repo, |_| None));
     let mut worktrees = match listed {
         Ok(worktrees) => worktrees,
         Err(e) => return State::Unknown(e.into()),
@@ -240,7 +243,11 @@ pub fn is_ignored(root: &Path, file_name: &str) -> Result<bool> {
     })
 }
 
-fn list_worktrees(repo: &gix::Repository) -> Result<Vec<Worktree>, RepoError> {
+/// `branch` gets each worktree's branch, if it's needed.
+fn list_worktrees(
+    repo: &gix::Repository,
+    branch: impl Fn(&Proxy<'_>) -> Option<String>,
+) -> Result<Vec<Worktree>, RepoError> {
     let data = repo.current_dir().join(repo.common_dir()).join("worktrees");
     check_gitdir_files(&data)?;
     let mut worktrees = Vec::new();
@@ -253,9 +260,30 @@ fn list_worktrees(repo: &gix::Repository) -> Result<Vec<Worktree>, RepoError> {
             .map_err(|e| unreadable(proxy.git_dir(), git_error(&e)))?;
         let place = worktree_place(proxy.git_dir(), &base)?;
         let state = worktree_state(&place, proxy.is_locked());
-        worktrees.push(Worktree { place, state });
+        let branch = branch(&proxy);
+        worktrees.push(Worktree {
+            place,
+            state,
+            branch,
+        });
     }
     Ok(worktrees)
+}
+
+/// Branches are only for messages, so a failed read is only logged.
+fn read_branch(repo: &gix::Repository, proxy: &Proxy<'_>) -> Option<String> {
+    let read = || -> gix::Result<Option<String>> {
+        let name = format!("worktrees/{}/HEAD", proxy.id()?);
+        // This doesn't follow `HEAD`, so the branch doesn't need to have any commits.
+        let head = repo.find_reference(&name)?;
+        let target = head.target();
+        Ok(target.try_name().map(|branch| branch.shorten().to_string()))
+    };
+    read().unwrap_or_else(|e| {
+        let (path, error) = (proxy.git_dir().join("HEAD"), git_error(&e));
+        debug!(path = %path.display(), %error, "couldn't read branch");
+        None
+    })
 }
 
 /// Git can save a worktree's path relative to its data folder, `git_dir`. If `git_dir` was reached
@@ -353,19 +381,25 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TestRepo, git, link_dir};
+    use crate::ui::logging::capture;
     use crate::ui::report::value;
 
     fn place(path: &Path) -> Place {
         Place::new(path, Path::new("."))
     }
 
-    fn state_of<'a>(snapshot: &'a Snapshot, path: &Path) -> Option<&'a State> {
+    fn find<'a>(snapshot: &'a Snapshot, path: &Path) -> Option<&'a Worktree> {
         let wanted = place(path);
-        snapshot
-            .worktrees
-            .iter()
-            .find(|w| w.place.same(&wanted))
-            .map(|w| &w.state)
+        let mut worktrees = snapshot.worktrees.iter();
+        worktrees.find(|w| w.place.same(&wanted))
+    }
+
+    fn state_of<'a>(snapshot: &'a Snapshot, path: &Path) -> Option<&'a State> {
+        find(snapshot, path).map(|w| &w.state)
+    }
+
+    fn branch_of<'a>(snapshot: &'a Snapshot, path: &Path) -> Option<&'a str> {
+        find(snapshot, path).unwrap().branch.as_deref()
     }
 
     #[test]
@@ -452,6 +486,75 @@ mod tests {
             assert!(state_of(&found, &forgot).is_none());
             assert!(state_of(&found, &repo.root).is_none());
         }
+    }
+
+    #[test]
+    fn reads_each_worktrees_branch_from_any_checkout() {
+        let repo = TestRepo::new();
+        // Git can't use the same name for both of these worktrees' data folders.
+        let live = repo.add_worktree("fix/login", "fix/login");
+        let same_name = repo.add_worktree("old/login", "old/login");
+        let [gone, detached, empty] =
+            ["gone", "detached", "empty"].map(|name| repo.add_worktree(name, name));
+        fs::remove_dir_all(&gone).unwrap();
+        git(&detached, &["checkout", "-q", "--detach"]);
+        git(&empty, &["checkout", "-q", "--orphan", "no-commits"]);
+
+        for root in [&repo.root, &live] {
+            let found = snapshot(root).unwrap();
+            assert_eq!(branch_of(&found, &live), Some("fix/login"));
+            assert_eq!(branch_of(&found, &same_name), Some("old/login"));
+            assert_eq!(branch_of(&found, &gone), Some("gone"));
+            assert!(matches!(state_of(&found, &gone), Some(State::Gone)));
+            assert_eq!(branch_of(&found, &detached), None);
+            assert_eq!(branch_of(&found, &empty), Some("no-commits"));
+        }
+        let (_, logs) = capture(|| snapshot(&repo.root).unwrap());
+        assert!(!logs.contains("couldn't read branch"), "{logs}");
+    }
+
+    #[test]
+    fn a_failed_branch_read_is_only_logged() {
+        let repo = TestRepo::new();
+        let live = repo.add_worktree("live", "live");
+        let [bad, gone] = ["bad", "gone"].map(|name| repo.add_worktree(name, name));
+        fs::remove_dir_all(&gone).unwrap();
+        let heads = ["bad", "gone"].map(|name| {
+            let data = repo.root.join(".git/worktrees").join(name);
+            data.join("HEAD")
+        });
+        let check = || {
+            for root in [&repo.root, &live] {
+                let (found, logs) = capture(|| snapshot(root).unwrap());
+                assert_eq!(branch_of(&found, &live), Some("live"));
+                for path in [&bad, &gone] {
+                    assert_eq!(branch_of(&found, path), None);
+                }
+                assert!(matches!(state_of(&found, &bad), Some(State::Live)));
+                assert!(matches!(state_of(&found, &gone), Some(State::Gone)));
+                let count = logs.matches("couldn't read branch").count();
+                assert_eq!(count, 2, "{logs}");
+            }
+            // This reads the same worktrees, but not their branches.
+            let (state, logs) = capture(|| checkout_state(&place(&live)));
+            assert!(matches!(state, State::Live), "{state:?}");
+            assert!(!logs.contains("couldn't read branch"), "{logs}");
+        };
+
+        for text in ["", "garbage", "ref: refs/heads/a..b"] {
+            for head in &heads {
+                fs::write(head, text).unwrap();
+            }
+            check();
+        }
+        for head in &heads {
+            fs::remove_file(head).unwrap();
+        }
+        check();
+        for head in &heads {
+            fs::create_dir(head).unwrap();
+        }
+        check();
     }
 
     #[test]

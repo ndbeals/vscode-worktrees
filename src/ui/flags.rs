@@ -7,6 +7,10 @@ use crate::ui::output::Settings;
 #[derive(Args)]
 pub struct OutputFlags {
     /// Write events, warnings, errors and logs as JSON lines, except argument errors
+    ///
+    /// Check the exit code before reading stderr as JSON. Exit code 2 means the arguments were
+    /// wrong, and stderr is plain text. Other errors are JSON and have an error code, but a crash
+    /// while vscode-worktrees is starting up, such as while it reads its arguments, is plain text.
     #[usage(long, global)]
     pub json: bool,
     /// Log why vscode-worktrees does things; use -vv for more

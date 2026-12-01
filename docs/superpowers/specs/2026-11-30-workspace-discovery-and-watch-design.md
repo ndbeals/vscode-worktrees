@@ -426,9 +426,10 @@ error: can't tell which workspace file to use
 
 ## Async
 
-`smol` runs the watch timer and Ctrl+C handling. `gix` calls and file work are blocking, so they run
-on `smol`'s blocking thread pool. The code that chooses the file, names it and edits its text stays
-synchronous, so it can be tested without a runtime.
+`smol` runs the watch timer and Ctrl+C handling. `gix` calls and file work are blocking, and run
+directly, because nothing else needs to run at the same time. **Changed by the user:** they ran on
+`smol`'s blocking thread pool at first. The code that chooses the file, names it and edits its text
+stays synchronous, so it can be tested without a runtime.
 
 ## Testing
 

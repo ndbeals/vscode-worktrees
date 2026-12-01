@@ -55,6 +55,16 @@ fn run(command: &mut Command) -> (Option<i32>, String, String) {
     )
 }
 
+/// Removes each text event's timestamp. Fails if one doesn't have it.
+fn without_times(out: &str) -> String {
+    let event = |line: &str| {
+        let (time, event) = line.split_once(' ').unwrap();
+        assert!(time.len() == 27 && time.ends_with('Z'), "{line}");
+        format!("{event}\n")
+    };
+    out.lines().map(event).collect()
+}
+
 /// Whether any text in `value` has an ESC. This has to check the parsed JSON, because an ESC is
 /// escaped in the raw JSON.
 fn has_escape(value: &Value) -> bool {
@@ -110,12 +120,17 @@ fn creates_then_reuses_a_workspace_file() {
     repo.add_worktree("wt", "main/.claude/worktrees/wt");
     let (code, out, err) = vscode_worktrees(&repo, &repo.root, &["-w", "mine"]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
+    let out = without_times(&out);
     assert!(
-        out.starts_with("created mine.code-workspace") && out.contains("\nopen    "),
+        out.starts_with("created mine.code-workspace (none found here or open)\nopen    "),
         "{out}"
     );
     assert!(
-        out.ends_with("added   .claude/worktrees/wt\nsuccess. exiting\n"),
+        out.ends_with(
+            "mine.code-workspace in VS Code to see worktrees\n\
+             added   .claude/worktrees/wt [wt] (wasn't listed)\n\
+             success 1 added, exiting\n"
+        ),
         "{out}"
     );
     let text = fs::read_to_string(repo.root.join("mine.code-workspace")).unwrap();
@@ -124,8 +139,74 @@ fn creates_then_reuses_a_workspace_file() {
     let (code, out, _) = vscode_worktrees(&repo, &repo.root, &[]);
     assert_eq!(code, Some(0));
     assert!(
-        out.ends_with("mine.code-workspace is already up to date\nsuccess. exiting\n"),
+        without_times(&out).ends_with(
+            "checked mine.code-workspace (no changes, 1 worktree listed)\n\
+             success no changes, exiting\n"
+        ),
         "{out}"
+    );
+}
+
+#[test]
+fn says_what_it_removed_and_which_name_it_ignored() {
+    let repo = TestRepo::new();
+    let removed = repo.add_worktree("removed", "main/removed");
+    let deleted = repo.add_worktree("fix/deleted", "main/fix/deleted");
+    assert_eq!(vscode_worktrees(&repo, &repo.root, &[]).0, Some(0));
+
+    let remove = ["worktree", "remove", removed.to_str().unwrap()];
+    git(&repo.root, &remove);
+    fs::remove_dir_all(&deleted).unwrap(); // git still lists this one
+    let left = repo.root.join(".claude/worktrees/left");
+    fs::create_dir_all(&left).unwrap();
+    let file = repo.root.join("main.code-workspace");
+    let mut workspace: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let folders = workspace["folders"].as_array_mut().unwrap();
+    folders.sort_by_key(|folder| folder["path"].to_string());
+    folders.push(json!({ "path": ".claude/worktrees/left" }));
+    fs::write(&file, workspace.to_string()).unwrap();
+
+    let (code, out, err) = vscode_worktrees(&repo, &repo.root, &["-w", "mine"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let out = without_times(&out);
+    assert!(
+        out.starts_with(
+            "using   main.code-workspace (only one here, none found open)\n\
+             ignored -w mine (new files only, using main.code-workspace)\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.ends_with(
+            "removed fix/deleted [fix/deleted] from workspace (worktree gone)\n\
+             removed removed from workspace (worktree gone)\n\
+             removed .claude/worktrees/left from workspace (not a live worktree)\n\
+             success 3 removed, exiting\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn json_messages_have_the_same_details() {
+    let repo = TestRepo::new();
+    repo.add_worktree("fix/wt", "main/fix/wt");
+    let (code, out, err) = vscode_worktrees(&repo, &repo.root, &["--json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let mut events = json_lines(&out);
+    for event in &mut events {
+        event.as_object_mut().unwrap().remove("timestamp");
+    }
+    assert_eq!(
+        events[events.len() - 2..],
+        [
+            json!({
+                "event": "added",
+                "message": "fix/wt [fix/wt] (wasn't listed)",
+                "path": "fix/wt"
+            }),
+            json!({ "event": "done", "message": "1 added, exiting", "changed": true }),
+        ]
     );
 }
 
@@ -170,7 +251,7 @@ fn a_failed_sync_does_not_print_success() {
     let (code, out, err) = vscode_worktrees(&repo, &repo.root, &[]);
     assert_eq!(code, Some(1));
     assert!(
-        out.starts_with("using ") && !out.contains("success"),
+        without_times(&out).starts_with("using ") && !out.contains("success"),
         "{out}"
     );
     assert!(err.contains("vscode_worktrees::workspace::invalid"), "{err}");
@@ -260,9 +341,10 @@ fn ctrl_c_stops_watch_mode_successfully() {
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    assert!(lines.any(|line| line.unwrap().starts_with("added ")));
+    assert!(lines.any(|line| without_times(&line.unwrap()).starts_with("added ")));
     press_ctrl_c(&child);
-    assert_eq!(lines.last().unwrap().unwrap(), "stopped. exiting");
+    let last = lines.last().unwrap().unwrap();
+    assert_eq!(without_times(&last), "stopped watch ended, exiting\n");
     assert!(child.wait().unwrap().success());
 }
 
@@ -303,7 +385,11 @@ fn json_output_has_events_and_reports() {
         let (code, out, err) = vscode_worktrees(&repo, &repo.root, &["--json"]);
         assert_eq!(code, Some(0));
         let (events, reports) = (json_lines(&out), json_lines(&err));
-        assert!(events.iter().all(|event| event["event"].is_string()));
+        for event in &events {
+            assert!(event["event"].is_string(), "{event}");
+            let time = event["timestamp"].as_str().unwrap_or_default();
+            assert!(time.len() == 27 && time.ends_with('Z'), "{event}");
+        }
         assert!(reports.iter().all(|report| report["severity"].is_string()));
         let code = "vscode_worktrees::sync::folder_unknown";
         assert!(reports.iter().any(|report| report["code"] == code));
@@ -496,14 +582,26 @@ fn synced_repo() -> TestRepo {
 #[test]
 fn sync_is_the_default_command() {
     let repo = synced_repo();
-    let expected = vscode_worktrees(&repo, &repo.root, &[]);
+    let sync = |args: &[&str]| {
+        let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
+        (code, without_times(&out), err)
+    };
+    let expected = sync(&[]);
     assert_eq!(expected.0, Some(0));
     for args in [&["sync"][..], &["--"]] {
-        assert_eq!(vscode_worktrees(&repo, &repo.root, args), expected, "{args:?}");
+        assert_eq!(sync(args), expected, "{args:?}");
     }
-    let json = vscode_worktrees(&repo, &repo.root, &["--json"]);
+    let sync_json = |args: &[&str]| {
+        let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
+        let mut events = json_lines(&out);
+        for event in &mut events {
+            event["timestamp"].take();
+        }
+        (code, events, err)
+    };
+    let expected = sync_json(&["--json"]);
     for args in [&["sync", "--json"][..], &["--json", "sync"]] {
-        assert_eq!(vscode_worktrees(&repo, &repo.root, args), json, "{args:?}");
+        assert_eq!(sync_json(args), expected, "{args:?}");
     }
 
     for args in [&["-w", "mine", "sync"][..], &["sync", "-w", "mine"]] {
@@ -520,6 +618,24 @@ fn sync_is_the_default_command() {
         line.starts_with("sync ") && line.ends_with("Sync once (default)")
     };
     assert!(out.lines().any(is_sync), "{out}");
+}
+
+#[test]
+fn every_help_page_explains_short_and_full_help() {
+    let repo = TestRepo::new();
+    for command in [&[][..], &["sync"], &["watch"], &["completion"]] {
+        for (flag, full) in [("-h", false), ("--help", true)] {
+            let args = [command, &[flag]].concat();
+            let (code, out, err) = vscode_worktrees(&repo, &repo.base, &args);
+            assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+            // Long lines are wrapped.
+            let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+            let note = "-h, --help Print help: -h for short help, --help for full help";
+            assert_eq!(out.matches(note).count(), 1, "{args:?}: {out}");
+            assert_eq!(out.matches("-h, --help").count(), 1, "{args:?}: {out}");
+            assert_eq!(out.contains("Exit code 2"), full, "{args:?}: {out}");
+        }
+    }
 }
 
 #[test]
@@ -549,6 +665,7 @@ fn logs_only_appear_when_asked_for() {
     let repo = synced_repo();
     let (code, expected, err) = vscode_worktrees(&repo, &repo.root, &[]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
+    let expected = without_times(&expected);
     for (args, trace) in [
         (&["-v"][..], false),
         (&["--verbose"], false),
@@ -556,7 +673,11 @@ fn logs_only_appear_when_asked_for() {
         (&["-v", "-v"], true),
     ] {
         let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
-        assert_eq!((code, &out), (Some(0), &expected), "{args:?}");
+        assert_eq!(
+            (code, without_times(&out)),
+            (Some(0), expected.clone()),
+            "{args:?}"
+        );
         assert!(err.contains("chose workspace file"), "{err}");
         assert_eq!(err.contains("kept entry"), trace, "{args:?}: {err}");
     }
@@ -693,6 +814,26 @@ fn log_format_only_changes_logs() {
     assert!(err.lines().any(|line| !is_json(line)), "{err}");
     let (_, out, _) = vscode_worktrees(&repo, &repo.root, &["--help"]);
     assert!(!out.contains("(default: pretty)"), "{out}");
+}
+
+#[test]
+fn pretty_log_messages_line_up() {
+    for color in ["--no-color", "--color"] {
+        let repo = TestRepo::new();
+        repo.add_worktree("linked", "linked");
+        let (code, _, err) = vscode_worktrees(&repo, &repo.root, &["-vv", color]);
+        assert_eq!(code, Some(0), "{err}");
+        let logs = anstream::adapter::strip_str(&err).to_string();
+        assert!(logs.contains("added entry"), "{logs}");
+        for line in logs.lines() {
+            // If a new module's name is too long, increase `TARGET_WIDTH`.
+            let (_, line) = line.split_once(' ').unwrap();
+            let (start, message) = line.split_at(26);
+            assert!(start.trim_end().ends_with(':'), "{line}");
+            assert!(start.ends_with(' ') && !message.starts_with(' '), "{line}");
+            assert!(!start.contains("vscode_worktrees::"), "{line}");
+        }
+    }
 }
 
 #[test]

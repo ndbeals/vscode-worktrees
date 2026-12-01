@@ -33,18 +33,18 @@ pub const TIMING: Timing = Timing {
 /// Syncs now, then when `changes` gets a message and at least every `timing.interval`, until
 /// `stop` gets one. Fails if the first sync does, or if the workspace file or the root is deleted.
 pub async fn watch<S>(
-    sync: S,
+    mut sync: S,
     changes: Receiver<()>,
     stop: Receiver<()>,
     timing: Timing,
 ) -> Result<(), SyncError>
 where
-    S: Fn() -> Result<Synced, SyncError> + Clone + Send + 'static,
+    S: FnMut() -> Result<Synced, SyncError>,
 {
-    // Never race a sync against `stop`, so that it always finishes.
-    let run_sync = || async {
+    // This isn't async, so a sync always finishes before `stop` is checked.
+    let mut run_sync = || {
         debug!("sync started");
-        let result = smol::unblock(sync.clone()).await;
+        let result = sync();
         let label = match &result {
             Ok(synced) if synced.changed() => "changed",
             Ok(_) => "unchanged",
@@ -55,32 +55,33 @@ where
         result
     };
 
-    report_sync(run_sync().await?);
+    report_sync(run_sync()?);
 
-    let mut failing = false;
+    // Failed syncs in a row.
+    let mut failures = 0;
     loop {
         if stopped_during(next_sync(&changes, timing), &stop).await {
             return Ok(());
         }
-        let mut result = run_sync().await;
+        let mut result = run_sync();
         if let Err(SyncError::Gone(Gone::File(_))) = result {
             // Some programs briefly remove a file while saving it.
             if stopped_during(Timer::after(timing.recheck), &stop).await {
                 return Ok(());
             }
             trace!("checking again for the workspace file");
-            result = run_sync().await;
+            result = run_sync();
         }
         match result {
             Ok(synced) => {
-                if failing {
-                    output::event(&Event::Recovered);
+                if failures > 0 {
+                    output::event(&Event::Recovered { failures });
                 }
-                failing = false;
+                failures = 0;
                 report_sync(synced);
             }
             Err(SyncError::Failed(error)) => {
-                failing = true;
+                failures += 1;
                 output::warn(error.wrap_err("sync failed, will try again"));
             }
             Err(error @ SyncError::Gone(_)) => return Err(error),
@@ -135,6 +136,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::ui::event::Entry;
     use crate::ui::logging::capture;
     use crate::ui::output::Line;
     use crate::ui::report::value;
@@ -207,6 +209,10 @@ mod tests {
         Line::Warning(warning)
     }
 
+    fn recovered(failures: usize) -> Line {
+        Line::Event(Event::Recovered { failures })
+    }
+
     #[test]
     fn a_failed_first_sync_exits() {
         for first in [failed, missing] {
@@ -226,12 +232,32 @@ mod tests {
             failed(),
             Ok(quiet()),
         ]);
-        let again = || Line::Event(Event::Recovered);
         result.unwrap();
         assert_eq!(
             lines,
-            [will_retry(), will_retry(), again(), will_retry(), again()]
+            [
+                will_retry(),
+                will_retry(),
+                recovered(2),
+                will_retry(),
+                recovered(1)
+            ]
         );
+    }
+
+    #[test]
+    fn checking_again_for_a_missing_file_does_not_count_twice() {
+        let (result, lines, _) = run(vec![
+            Ok(quiet()),
+            failed(),
+            missing(),
+            failed(),
+            missing(),
+            Ok(quiet()),
+            Ok(quiet()),
+        ]);
+        result.unwrap();
+        assert_eq!(lines, [will_retry(), will_retry(), recovered(2)]);
     }
 
     #[test]
@@ -267,9 +293,13 @@ mod tests {
 
     #[test]
     fn prints_every_warning_before_the_changes() {
+        let entry = || Entry {
+            path: "a".into(),
+            branch: Some("b".into()),
+        };
         let synced = || {
             Ok(Synced {
-                added: vec!["a".into()],
+                added: vec![entry()],
                 warnings: vec![diagnostic!("w").into()],
                 ..Synced::default()
             })
@@ -279,7 +309,7 @@ mod tests {
             let warning = diagnostic!(severity = miette::Severity::Warning, "w");
             Line::Warning(value(&warning))
         };
-        let added = || Line::Event(Event::Added { path: "a".into() });
+        let added = || Line::Event(Event::Added { entry: entry() });
         assert_eq!(
             lines,
             [
@@ -288,7 +318,7 @@ mod tests {
                 warning(),
                 added(),
                 will_retry(),
-                Line::Event(Event::Recovered),
+                recovered(1),
                 warning(),
                 added(),
             ]

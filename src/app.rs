@@ -41,12 +41,13 @@ pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Targe
     } = choose(root, vscode)?;
 
     let using = |file: PathBuf, reason| {
+        let name = display_name(root, &file);
         output::event(&Event::Using {
-            name: display_name(root, &file),
+            name: name.clone(),
             file: file.clone(),
             reason,
         });
-        report_ignored_flag(&file, flag);
+        report_ignored_flag(&file, name, flag);
         file
     };
     let (file, needs_opening) = match choice {
@@ -93,20 +94,24 @@ pub fn file_name(file: &Path) -> String {
         .into_owned()
 }
 
-/// Says that `-w` was ignored, unless the existing file already has that name.
-fn report_ignored_flag(file: &Path, flag: Option<&str>) {
-    let Some(flag) = flag else {
+/// Says that `-w` was ignored, unless the existing file already has that name. `shown` is how
+/// the message shows the file.
+fn report_ignored_flag(file: &Path, shown: String, flag: Option<&str>) {
+    let Some(typed) = flag else {
         return;
     };
     let name = file_name(file);
-    let (name, flag) = (without_extension(&name), without_extension(flag));
+    let (name, flag) = (without_extension(&name), without_extension(typed));
     let same = if cfg!(windows) {
         name.to_lowercase() == flag.to_lowercase()
     } else {
         name == flag
     };
     if !same {
-        output::event(&Event::FlagIgnored);
+        output::event(&Event::FlagIgnored {
+            flag: typed.to_owned(),
+            name: shown,
+        });
     }
 }
 
@@ -117,9 +122,9 @@ pub fn report_sync(synced: Synced) {
     let marked = synced.marked.into_iter();
     let removed = synced.removed.into_iter();
     added
-        .map(|path| Event::Added { path })
-        .chain(marked.map(|path| Event::Marked { path }))
-        .chain(removed.map(|path| Event::Removed { path }))
+        .map(|entry| Event::Added { entry })
+        .chain(marked.map(|entry| Event::Marked { entry }))
+        .chain(removed.map(|(entry, reason)| Event::Removed { entry, reason }))
         .for_each(|event| output::event(&event));
 }
 
@@ -148,6 +153,11 @@ mod tests {
     fn using(name: String, file: &Path, reason: Reason) -> Line {
         let file = file.to_owned();
         Line::Event(Event::Using { name, file, reason })
+    }
+
+    fn ignored(flag: &str, name: String) -> Line {
+        let flag = flag.to_owned();
+        Line::Event(Event::FlagIgnored { flag, name })
     }
 
     #[test]
@@ -197,8 +207,21 @@ mod tests {
             ("a/b", true),
         ] {
             let (_, lines) = prepared(&repo, Some(flag), &[]);
-            let ignored = lines.contains(&Line::Event(Event::FlagIgnored));
+            let ignored = lines.contains(&ignored(flag, "mine.code-workspace".to_owned()));
             assert_eq!(ignored, expected, "{flag}");
+            let any = |line: &Line| matches!(line, Line::Event(Event::FlagIgnored { .. }));
+            assert_eq!(lines.iter().any(any), expected, "{flag}");
         }
+
+        // It's shown as it was typed, and the file is shown like it is in `using`.
+        let file = repo.base.join("all.code-workspace");
+        fs::write(&file, r#"{"folders": [{"path": "main"}]}"#).unwrap();
+        let flag = "Other.code-workspace";
+        let (_, lines) = prepared(&repo, Some(flag), &[Window::Workspace(file.clone())]);
+        let name = || file.display().to_string();
+        assert_eq!(
+            lines,
+            [using(name(), &file, Reason::Open), ignored(flag, name())]
+        );
     }
 }
