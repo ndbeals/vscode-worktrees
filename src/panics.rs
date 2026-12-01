@@ -1,11 +1,23 @@
 //! Showing panics as reports, in the same format as other errors.
 
 use std::backtrace::Backtrace;
+use std::error::Error;
 use std::ffi::OsStr;
 use std::{env, panic};
 
-use crate::error::AppError;
+use miette::Diagnostic;
+
 use crate::output;
+
+/// Its source is the panic's own message.
+#[derive(Debug, thiserror::Error, Diagnostic)]
+#[error("vscode-worktrees crashed")]
+#[diagnostic(code(vscode_worktrees::internal::panic))]
+struct Crashed {
+    source: Box<dyn Error + Send + Sync>,
+    #[help]
+    help: String,
+}
 
 /// Reports every panic, with the output settings at that time. miette's own hook can't write JSON.
 pub fn install() {
@@ -15,24 +27,19 @@ pub fn install() {
         let backtrace = wants_backtrace(env::var_os("RUST_BACKTRACE").as_deref())
             .then(|| Backtrace::force_capture().to_string());
         // This ignores failed writes. A second panic here would hide the first.
-        output::print_error(panic_error(
-            message,
-            location.as_deref(),
-            backtrace.as_deref(),
-        ));
+        output::print_error(&crashed(message, location.as_deref(), backtrace.as_deref()));
     }));
 }
 
-fn panic_error(message: &str, location: Option<&str>, backtrace: Option<&str>) -> AppError {
-    let mut error = AppError::new(message)
-        .context("vscode-worktrees crashed")
-        .code("vscode_worktrees::internal::panic");
-    if let Some(location) = location {
-        error = error.note(format!("it happened at {location}"));
-    }
-    match backtrace {
-        Some(backtrace) => error.note(format!("backtrace:\n{backtrace}")),
-        None => error.note("set RUST_BACKTRACE=1 to see a backtrace"),
+fn crashed(message: &str, location: Option<&str>, backtrace: Option<&str>) -> Crashed {
+    let location = location.map(|location| format!("note: it happened at {location}\n"));
+    let backtrace = match backtrace {
+        Some(backtrace) => format!("backtrace:\n{backtrace}"),
+        None => "set RUST_BACKTRACE=1 to see a backtrace".to_owned(),
+    };
+    Crashed {
+        source: message.into(),
+        help: format!("{}note: {backtrace}", location.unwrap_or_default()),
     }
 }
 
@@ -48,13 +55,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::error::value;
     use crate::output::Settings;
+    use crate::report::{self, value};
 
     #[test]
     fn a_panic_has_the_agreed_report() {
         let location = Some("src/x.rs:1:2");
-        let json = value(&panic_error("boom", location, None));
+        let json = value(&crashed("boom", location, None));
         assert_eq!(json["code"], "vscode_worktrees::internal::panic");
         assert_eq!(json["severity"], "error");
         assert_eq!(json["message"], "vscode-worktrees crashed");
@@ -64,8 +71,8 @@ mod tests {
         assert!(help[0].contains("src/x.rs:1:2"), "{help:?}");
         assert!(help[1].contains("RUST_BACKTRACE=1"), "{help:?}");
 
-        let error = panic_error("boom", location, Some("a\nb"));
-        assert!(!error.to_json().contains('\n'));
+        let error = crashed("boom", location, Some("a\nb"));
+        assert!(!report::json(&error).contains('\n'));
         let json = value(&error);
         let help = json["help"].as_str().unwrap();
         assert!(help.contains("a\nb"), "{help}");
@@ -102,7 +109,7 @@ mod tests {
             color: Some(true),
         });
         install();
-        smol::block_on(smol::unblock(|| panic!("boom")))
+        smol::block_on(smol::unblock(|| panic!("boom")));
     }
 
     #[test]

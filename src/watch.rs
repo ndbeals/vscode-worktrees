@@ -5,10 +5,9 @@ use std::time::Duration;
 use smol::channel::Receiver;
 use tracing::{debug, trace};
 
-use crate::app::report;
-use crate::error::AppError;
+use crate::app::report_sync;
 use crate::folders::Synced;
-use crate::output::{Event, Line};
+use crate::output::{self, Event};
 use crate::sync::{Gone, SyncError};
 
 #[derive(Clone, Copy)]
@@ -26,12 +25,7 @@ pub const TIMING: Timing = Timing {
 
 /// Syncs now, then keeps syncing until `stop` gets a message. Fails if the first sync does, or if
 /// the workspace file or the root is deleted.
-pub async fn watch<S>(
-    sync: S,
-    stop: Receiver<()>,
-    timing: Timing,
-    print: &mut dyn FnMut(Line),
-) -> Result<(), SyncError>
+pub async fn watch<S>(sync: S, stop: Receiver<()>, timing: Timing) -> Result<(), SyncError>
 where
     S: Fn() -> Result<Synced, SyncError> + Clone + Send + 'static,
 {
@@ -49,10 +43,9 @@ where
         result
     };
 
-    let mut warnings = Vec::new();
-    show(run_sync().await?, &mut warnings, print);
+    report_sync(run_sync().await?);
 
-    let mut last_failure = None;
+    let mut failing = false;
     loop {
         if stopped_during(timing.interval, &stop).await {
             return Ok(());
@@ -68,16 +61,15 @@ where
         }
         match result {
             Ok(synced) => {
-                if last_failure.take().is_some() {
-                    print(Line::Event(Event::Recovered));
+                if failing {
+                    output::event(&Event::Recovered);
                 }
-                show(synced, &mut warnings, print);
+                failing = false;
+                report_sync(synced);
             }
             Err(SyncError::Failed(error)) => {
-                if last_failure.as_ref() != Some(&error) {
-                    last_failure = Some(error.clone());
-                    print(Line::Warning(error.context("sync failed, will try again")));
-                }
+                failing = true;
+                output::warn(error.wrap_err("sync failed, will try again"));
             }
             Err(error @ SyncError::Gone(_)) => return Err(error),
         }
@@ -99,18 +91,6 @@ async fn stopped_during(time: Duration, stop: &Receiver<()>) -> bool {
     smol::future::or(stopped, timed_out).await
 }
 
-/// Prints a sync's changes, and any warnings that weren't in `warnings`, the last successful
-/// sync's. Then saves its warnings there.
-fn show(synced: Synced, warnings: &mut Vec<AppError>, print: &mut dyn FnMut(Line)) {
-    for warning in &synced.warnings {
-        if !warnings.contains(warning) {
-            print(Line::Warning(warning.clone()));
-        }
-    }
-    report(&synced, print);
-    *warnings = synced.warnings;
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -118,8 +98,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
+    use miette::{Report, diagnostic};
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::logging::capture;
+    use crate::output::Line;
+    use crate::report::value;
 
     const FAST: Timing = Timing {
         interval: Duration::from_millis(1),
@@ -144,69 +129,78 @@ mod tests {
                 next
             }
         };
-        let mut lines = vec![];
-        let result = smol::block_on(watch(sync, stop, FAST, &mut |line| lines.push(line)));
+        let (result, lines) = output::capture(|| smol::block_on(watch(sync, stop, FAST)));
         let used = total - queue.lock().unwrap().len();
         (result, lines, used)
     }
 
-    fn quiet() -> Outcome {
-        Ok(Synced::default())
+    fn quiet() -> Synced {
+        Synced::default()
     }
     fn failed() -> Outcome {
-        Err(SyncError::Failed(AppError::new("bad file")))
+        let error = diagnostic!(
+            code = "a::b",
+            help = "h",
+            labels = vec![miette::LabeledSpan::at(0..1, "here")],
+            "bad file"
+        );
+        Err(SyncError::Failed(Report::from(error).wrap_err("top")))
     }
     fn missing() -> Outcome {
         Err(SyncError::Gone(Gone::File("f".into())))
     }
+    /// A failure's JSON report.
+    fn details<T: std::fmt::Debug>(result: Result<T, SyncError>) -> Value {
+        value(&*Report::from(result.unwrap_err()))
+    }
     /// The warning for `failed`.
     fn will_retry() -> Line {
-        Line::Warning(AppError::new("bad file").context("sync failed, will try again"))
-    }
-    fn warned(text: &str) -> Outcome {
-        Ok(Synced {
-            warnings: vec![AppError::new(text)],
-            ..Synced::default()
-        })
+        let mut warning = details(failed());
+        warning["message"] = "sync failed, will try again".into();
+        warning["causes"] = json!(["top", "bad file"]);
+        warning["severity"] = "warning".into();
+        Line::Warning(warning)
     }
 
     #[test]
     fn a_failed_first_sync_exits() {
-        for first in [failed(), missing()] {
-            let (result, lines, used) = run(vec![first.clone(), quiet()]);
-            assert_eq!((result, lines, used), (first.map(|_| ()), vec![], 1));
+        for first in [failed, missing] {
+            let (result, lines, used) = run(vec![first(), Ok(quiet())]);
+            let found = (details(result), lines, used);
+            assert_eq!(found, (details(first()), vec![], 1));
         }
     }
 
     #[test]
-    fn later_failures_warn_once_then_say_when_syncing_works_again() {
+    fn every_later_failure_warns_until_syncing_works_again() {
         let (result, lines, _) = run(vec![
-            quiet(),
+            Ok(quiet()),
             failed(),
             failed(),
-            quiet(),
+            Ok(quiet()),
             failed(),
-            quiet(),
+            Ok(quiet()),
         ]);
-        let warning = will_retry();
-        let again = Line::Event(Event::Recovered);
-        assert_eq!(result, Ok(()));
-        assert_eq!(lines, [warning.clone(), again.clone(), warning, again]);
+        let again = || Line::Event(Event::Recovered);
+        result.unwrap();
+        assert_eq!(
+            lines,
+            [will_retry(), will_retry(), again(), will_retry(), again()]
+        );
     }
 
     #[test]
     fn a_briefly_missing_file_is_fine_but_a_deleted_one_exits() {
-        assert_eq!(
-            run(vec![quiet(), missing(), quiet(), quiet()]),
-            (Ok(()), vec![], 4)
-        );
-        let (result, _, used) = run(vec![quiet(), missing(), missing(), quiet()]);
-        assert_eq!((result, used), (missing().map(|_| ()), 3));
+        let (result, lines, used) = run(vec![Ok(quiet()), missing(), Ok(quiet()), Ok(quiet())]);
+        result.unwrap();
+        assert_eq!((lines, used), (vec![], 4));
+        let (result, _, used) = run(vec![Ok(quiet()), missing(), missing(), Ok(quiet())]);
+        assert_eq!((details(result), used), (details(missing()), 3));
     }
 
     #[test]
     fn logs_each_sync_and_recheck() {
-        let (_, logs) = capture(|| run(vec![quiet(), missing(), failed()]));
+        let (_, logs) = capture(|| run(vec![Ok(quiet()), missing(), failed()]));
         for text in [
             "sync started",
             "sync finished result=\"unchanged\"",
@@ -221,58 +215,37 @@ mod tests {
 
     #[test]
     fn a_deleted_root_exits() {
-        let gone = SyncError::Gone(Gone::Root("r".into()));
-        let (result, _, used) = run(vec![quiet(), Err(gone.clone()), quiet()]);
-        assert_eq!((result, used), (Err(gone), 2));
+        let gone = || Err(SyncError::Gone(Gone::Root("r".into())));
+        let (result, _, used) = run(vec![Ok(quiet()), gone(), Ok(quiet())]);
+        assert_eq!((details(result), used), (details(gone()), 2));
     }
 
     #[test]
-    fn prints_changes_and_only_new_warnings() {
-        let added = Ok(Synced {
-            added: vec!["a".into()],
-            ..Synced::default()
-        });
-        let (_, lines, _) = run(vec![
-            added,
-            warned("w"),
-            warned("w"),
-            failed(),
-            warned("w"),
-            quiet(),
-            warned("w"),
-        ]);
-        let warning = Line::Warning(AppError::new("w"));
+    fn prints_every_warning_before_the_changes() {
+        let synced = || {
+            Ok(Synced {
+                added: vec!["a".into()],
+                warnings: vec![diagnostic!("w").into()],
+                ..Synced::default()
+            })
+        };
+        let (_, lines, _) = run(vec![synced(), synced(), failed(), synced()]);
+        let warning = || {
+            let warning = diagnostic!(severity = miette::Severity::Warning, "w");
+            Line::Warning(value(&warning))
+        };
+        let added = || Line::Event(Event::Added { path: "a".into() });
         assert_eq!(
             lines,
             [
-                Line::Event(Event::Added { path: "a".into() }),
-                warning.clone(),
+                warning(),
+                added(),
+                warning(),
+                added(),
                 will_retry(),
                 Line::Event(Event::Recovered),
-                warning,
-            ]
-        );
-    }
-
-    #[test]
-    fn a_different_cause_is_reported_again() {
-        let error = |cause: &str| AppError::new(cause).context("bad file").code("a::b");
-        let failed = |cause: &str| Err(SyncError::Failed(error(cause)));
-        let (_, lines, _) = run(vec![
-            quiet(),
-            failed("one"),
-            failed("one"),
-            failed("two"),
-            quiet(),
-        ]);
-        let expected =
-            |cause: &str| Line::Warning(error(cause).context("sync failed, will try again"));
-        assert_eq!(
-            lines,
-            [
-                expected("one"),
-                expected("two"),
-                Line::Event(Event::Recovered)
+                warning(),
+                added(),
             ]
         );
     }
@@ -287,7 +260,7 @@ mod tests {
                 let _ = send.try_send(());
                 std::thread::sleep(Duration::from_millis(50));
                 finished.store(true, Ordering::SeqCst);
-                quiet()
+                Ok(quiet())
             }
         };
         let hour = Timing {
@@ -295,7 +268,8 @@ mod tests {
             ..FAST
         };
         let started = Instant::now();
-        assert_eq!(smol::block_on(watch(sync, stop, hour, &mut |_| {})), Ok(()));
+        let result = smol::block_on(watch(sync, stop, hour));
+        result.unwrap();
         assert!(finished.load(Ordering::SeqCst));
         assert!(started.elapsed() < Duration::from_secs(10));
     }

@@ -5,16 +5,23 @@ use std::io;
 use std::process::ExitCode;
 
 use anstream::adapter::strip_str;
+use miette::Diagnostic;
+use thiserror::Error;
 use usage_rs::completion::Completion;
 use usage_rs::embedded::Outcome;
 use usage_rs::{Args, Cli, Subcommands, ValueEnum};
 
-use crate::error::AppError;
 use crate::output::{self, Settings};
+
+/// Only for JSON. Otherwise, `usage-rs`'s own text is shown as it is.
+#[derive(Debug, Error, Diagnostic)]
+#[error("{0}")]
+#[diagnostic(code(vscode_worktrees::cli::usage))]
+struct UsageError(String);
 
 /// Keeps a VS Code workspace file in step with the repo's git worktrees.
 #[derive(Cli)]
-#[usage(bin = "vscode-worktrees", version = "0.0.1", completion)]
+#[usage(bin = "vscode-worktrees", version, completion)]
 pub struct Cli {
     /// Name for a new workspace file
     #[usage(short = 'w', long, global)]
@@ -102,7 +109,7 @@ pub fn parse(args: &[OsString]) -> Result<Cli, ExitCode> {
     };
     if exit.code == 2 && raw_settings(args).json {
         let text = strip_str(&exit.text).to_string();
-        output::print_error(AppError::new(text.trim_end()).code("vscode_worktrees::cli::usage"));
+        output::print_error(&UsageError(text.trim_end().to_owned()));
     } else if exit.stderr {
         output::write(anstream::stderr(), &exit.text);
     } else {

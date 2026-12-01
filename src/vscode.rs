@@ -4,15 +4,16 @@
 //! be out of date.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde_json::Value;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use thiserror::Error;
 use tracing::debug;
 use url::Url;
 
-use crate::error::{AppError, ContextExt, Result};
 use crate::paths::{Place, is_missing};
 
 /// What an open window shows. Windows that show neither, and remote ones, are left out.
@@ -21,6 +22,27 @@ pub enum Window {
     Folder(PathBuf),
     /// A saved or "Untitled" workspace file.
     Workspace(PathBuf),
+}
+
+/// Why it can't tell which windows are open.
+#[derive(Debug, Error)]
+#[error("couldn't read {}", .path.display())]
+pub struct WindowsError {
+    path: PathBuf,
+    source: DataError,
+}
+
+/// What's wrong with one of VS Code's files.
+#[derive(Debug, Error)]
+enum DataError {
+    #[error(transparent)]
+    Disk(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    ProcessId(#[from] ParseIntError),
+    #[error("{0}")]
+    Unexpected(&'static str),
 }
 
 /// Where to find VS Code. Tests pass in their own values, so they never read the real data.
@@ -42,22 +64,21 @@ impl VsCode {
     }
 
     /// The open windows; none if VS Code isn't running. Fails if it can't tell.
-    pub fn windows(&self) -> Result<Vec<Window>> {
+    pub fn windows(&self) -> Result<Vec<Window>, WindowsError> {
         let Some(user_data) = &self.user_data else {
             debug!(running = false, "checked VS Code");
             return Ok(Vec::new());
         };
-        let running = self.is_running(&user_data.join("code.lock"))?;
+        let lock = user_data.join("code.lock");
+        let running = self
+            .is_running(&lock)
+            .map_err(|source| WindowsError { path: lock, source })?;
         debug!(running, "checked VS Code");
         if !running {
             return Ok(Vec::new());
         }
         let file = user_data.join("User/globalStorage/storage.json");
-        fs::read(&file)
-            .map_err(AppError::from_error)
-            .and_then(|json| serde_json::from_slice(&json).map_err(AppError::from_error))
-            .and_then(|storage| saved_windows(&storage))
-            .with_context(|| format!("couldn't read {}", file.display()))
+        read_windows(&file).map_err(|source| WindowsError { path: file, source })
     }
 
     /// Whether `file` is an unsaved "Untitled" workspace. Like VS Code, this goes by its location.
@@ -77,36 +98,40 @@ impl VsCode {
     }
 
     /// `lock` holds the main process's ID. A crash can leave it behind, and the ID can be reused.
-    fn is_running(&self, lock: &Path) -> Result<bool> {
-        let message = || format!("couldn't read {}", lock.display());
+    fn is_running(&self, lock: &Path) -> Result<bool, DataError> {
         let text = match fs::read_to_string(lock) {
             Err(e) if is_missing(&e) => return Ok(false),
-            text => text.with_context(message)?,
+            text => text?,
         };
-        let id = text.trim().parse::<u32>().with_context(message)?;
+        let id = text.trim().parse::<u32>()?;
         Ok((self.is_vscode)(id))
     }
 }
 
-fn saved_windows(storage: &Value) -> Result<Vec<Window>> {
+fn read_windows(file: &Path) -> Result<Vec<Window>, DataError> {
+    let json = fs::read(file)?;
+    saved_windows(&serde_json::from_slice(&json)?)
+}
+
+fn saved_windows(storage: &Value) -> Result<Vec<Window>, DataError> {
     let storage = storage
         .as_object()
-        .ok_or_else(|| AppError::new("it isn't an object"))?;
+        .ok_or(DataError::Unexpected("it isn't an object"))?;
     let state = match storage.get("windowsState") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Object(state)) => state,
-        Some(_) => return Err(AppError::new("`windowsState` isn't an object")),
+        Some(_) => return Err(DataError::Unexpected("`windowsState` isn't an object")),
     };
     let opened = match state.get("openedWindows") {
         None | Some(Value::Null) => &[],
         Some(Value::Array(opened)) => opened.as_slice(),
-        Some(_) => return Err(AppError::new("`openedWindows` isn't a list")),
+        Some(_) => return Err(DataError::Unexpected("`openedWindows` isn't a list")),
     };
     // With only one window open, `openedWindows` is empty.
     let last_active = match state.get("lastActiveWindow") {
         None | Some(Value::Null) => None,
         Some(window @ Value::Object(_)) => Some(window),
-        Some(_) => return Err(AppError::new("`lastActiveWindow` isn't an object")),
+        Some(_) => return Err(DataError::Unexpected("`lastActiveWindow` isn't an object")),
     };
 
     let mut windows = Vec::new();
@@ -234,7 +259,7 @@ mod tests {
         let folder = Window::Folder(tmp.path().join("my repo"));
         let workspace = Window::Workspace(tmp.path().join("b/b.code-workspace"));
         for windows in [vec![folder.clone()], vec![workspace, folder]] {
-            assert_eq!(fake(tmp.path(), &windows).windows(), Ok(windows));
+            assert_eq!(fake(tmp.path(), &windows).windows().unwrap(), windows);
         }
     }
 
@@ -253,7 +278,7 @@ mod tests {
         ]}}}}"#
             ),
         );
-        assert_eq!(vscode.windows(), Ok(vec![]));
+        assert_eq!(vscode.windows().unwrap(), []);
     }
 
     #[cfg(windows)]
@@ -266,8 +291,8 @@ mod tests {
             r#"{"windowsState": {"lastActiveWindow": {"folder": "file:///c%3A/my%20repo"}}}"#,
         );
         assert_eq!(
-            vscode.windows(),
-            Ok(vec![Window::Folder(r"c:\my repo".into())])
+            vscode.windows().unwrap(),
+            [Window::Folder(r"c:\my repo".into())]
         );
     }
 
@@ -279,16 +304,17 @@ mod tests {
             is_vscode: |_| false,
             ..vscode.clone()
         };
-        assert_eq!(reused_id.windows(), Ok(vec![]));
+        assert_eq!(reused_id.windows().unwrap(), []);
         fs::remove_file(tmp.path().join("code.lock")).unwrap();
-        assert_eq!(vscode.windows(), Ok(vec![]));
+        assert_eq!(vscode.windows().unwrap(), []);
         assert_eq!(
             VsCode {
                 user_data: None,
                 ..vscode
             }
-            .windows(),
-            Ok(vec![])
+            .windows()
+            .unwrap(),
+            []
         );
     }
 
@@ -297,7 +323,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let vscode = fake(tmp.path(), &[]);
         write_state(tmp.path(), "{}");
-        assert_eq!(vscode.windows(), Ok(vec![]));
+        assert_eq!(vscode.windows().unwrap(), []);
         for bad in [
             "{",
             "[]",

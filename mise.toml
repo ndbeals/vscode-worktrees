@@ -51,6 +51,10 @@ run = "cargo build"
 description = "Build the tool with the release profile"
 run = "cargo build --release"
 
+[tasks.install]
+description = "Build the tool with the release profile and install it to cargo's bin folder"
+run = "cargo install --path . --locked"
+
 [tasks.check]
 description = "Type-check everything, including tests"
 run = "cargo check --all-targets"

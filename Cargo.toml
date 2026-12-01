@@ -4,6 +4,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
+publish = false
 
 [dependencies]
 anstream = "1.0.0"

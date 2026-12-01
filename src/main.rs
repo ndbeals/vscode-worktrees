@@ -4,7 +4,6 @@ mod app;
 mod choose;
 mod cli;
 mod create;
-mod error;
 mod files;
 mod folders;
 mod logging;
@@ -21,13 +20,27 @@ mod test_support;
 mod vscode;
 mod watch;
 
+use std::error::Error;
 use std::process::ExitCode;
 use std::{env, io};
 
+use miette::{Diagnostic, Result};
+
 use crate::cli::{Commands, Watch, Cli};
-use crate::error::{AppError, AppResultExt, ContextExt, Result};
-use crate::output::Line;
 use crate::vscode::VsCode;
+
+#[derive(Debug, thiserror::Error, Diagnostic)]
+enum MainError {
+    #[error("can't read the current folder")]
+    #[diagnostic(code(vscode_worktrees::cli::folder))]
+    Folder { source: io::Error },
+    /// Its source is only the original error's text, which already includes that error's sources.
+    #[error("can't set up completions")]
+    #[diagnostic(code(vscode_worktrees::cli::completion))]
+    Completion {
+        source: Box<dyn Error + Send + Sync>,
+    },
+}
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -39,21 +52,19 @@ fn main() -> ExitCode {
     };
     output::configure(args.settings());
     if let Some(warning) = logging::init(&args) {
-        output::print(Line::Warning(warning));
+        output::warn(warning);
     }
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            output::print_error(error);
+            output::print_error(&*error);
             ExitCode::FAILURE
         }
     }
 }
 
 fn run(args: Cli) -> Result<()> {
-    let root = env::current_dir()
-        .context("can't read the current folder")
-        .code("vscode_worktrees::cli::folder")?;
+    let root = env::current_dir().map_err(|source| MainError::Folder { source })?;
     let vscode = VsCode::detect();
     match args.command {
         None => smol::block_on(app::run_once(root, args.workspace, vscode)),
@@ -62,9 +73,9 @@ fn run(args: Cli) -> Result<()> {
         }
         Some(Commands::Completion(completion)) => completion
             .run_split("vscode-worktrees", &mut io::stdout(), &mut io::stderr())
-            // Its text already includes its sources.
-            .map_err(|e| AppError::new(e.to_string()))
-            .context("can't set up completions")
-            .code("vscode_worktrees::cli::completion"),
+            .map_err(|e| {
+                let source = e.to_string().into();
+                MainError::Completion { source }.into()
+            }),
     }
 }

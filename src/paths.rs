@@ -1,9 +1,8 @@
 //! Comparing paths, and writing them for the workspace file.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
-
-use crate::error::AppError;
 
 /// Whether `error` means that something doesn't exist. Any other error is a failed read, which
 /// says nothing about whether it exists.
@@ -16,7 +15,7 @@ pub fn is_missing(error: &io::Error) -> bool {
 
 /// A path that can be compared with other paths, however they're written. It remembers what was
 /// on disk when it was made.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Place {
     full: PathBuf,
     /// `full`, but lowercase on Windows.
@@ -24,12 +23,13 @@ pub struct Place {
     disk: Disk,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Disk {
     /// Holds the canonical path, which is only for comparing. Never write it anywhere.
     Exists(PathBuf),
     Missing,
-    Failed(AppError),
+    /// Shared, because the same place can be reported more than once.
+    Failed(Arc<io::Error>),
 }
 
 impl Place {
@@ -43,7 +43,7 @@ impl Place {
         let disk = match fs::canonicalize(path) {
             Ok(canonical) => Disk::Exists(canonical),
             Err(e) if is_missing(&e) => Disk::Missing,
-            Err(e) => Disk::Failed(AppError::from_error(e)),
+            Err(e) => Disk::Failed(Arc::new(e)),
         };
         let full = resolve(&without_verbatim_prefix(path));
         let key = match full.to_str() {
@@ -73,9 +73,9 @@ impl Place {
     }
 
     /// Why this path couldn't be checked; `None` if it exists or is missing.
-    pub fn error(&self) -> Option<&AppError> {
+    pub fn error(&self) -> Option<Arc<io::Error>> {
         match &self.disk {
-            Disk::Failed(error) => Some(error),
+            Disk::Failed(error) => Some(error.clone()),
             _ => None,
         }
     }
@@ -196,7 +196,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bad = Place::new(tmp.path(), Path::new("bad\0path"));
         assert!(!bad.is_missing() && bad.error().is_some());
-        assert!(bad.same(&bad.clone()));
+        assert!(bad.same(&bad));
         assert!(!bad.same(&Place::new(tmp.path(), Path::new("."))));
     }
 

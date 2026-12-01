@@ -10,8 +10,8 @@ use miette::{
 };
 use thiserror::Error;
 
-/// A file that couldn't be parsed, pointing to the mistake if its position is known. The caller
-/// adds the code and help.
+/// A file that couldn't be parsed, pointing to the mistake if its position is known. Each kind of
+/// file wraps this in its own error, which adds the code and help.
 #[derive(Debug, Error, Diagnostic)]
 #[error("couldn't parse {path}")]
 pub struct ParseError {
@@ -121,6 +121,12 @@ impl fmt::Display for Graphical<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.handler.debug(self.diagnostic, f)
     }
+}
+
+/// The parsed JSON report, for tests.
+#[cfg(test)]
+pub fn value(diagnostic: &dyn Diagnostic) -> serde_json::Value {
+    serde_json::from_str(&json(diagnostic)).unwrap()
 }
 
 #[cfg(test)]

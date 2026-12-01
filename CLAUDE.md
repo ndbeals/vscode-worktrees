@@ -20,7 +20,6 @@ override the automatic choice.
 | `src/main.rs` | setup order, the final error and exit code |
 | `src/cli.rs` | command line, and bad arguments |
 | `src/app.rs` | connects the modules |
-| `src/error.rs` | `AppError`, and the traits that add to errors |
 | `src/report.rs` | turning errors into reports, and `ParseError` |
 | `src/output.rs` | events, output settings, and printing |
 | `src/logging.rs` | log filter, format and setup |
@@ -74,6 +73,9 @@ override the automatic choice.
   one is fine, but changing or removing one is a breaking change. Messages, help and log contents
   can change at any time.
 - Print through `src/output.rs`, never with a print macro, which can panic if a stream is closed.
+- Send events and warnings with `output::event` and `output::warn`. Don't pass callbacks or
+  reporters around. Tests use `output::capture`, which only sees its own thread. Name providers
+  return errors instead, and `first_name` reports them as warnings.
 - Logs are `tracing` events, not spans, with paths and other values in fields. Logging never
   changes a decision.
 - Blocking work runs through `smol::unblock`. Only the watch loop and the code that starts each mode
@@ -83,16 +85,29 @@ override the automatic choice.
 
 ## Errors
 
-- Functions return `AppError` (`error::Result`), unless their caller needs to match on the error.
-  Every error and warning gets a `vscode_worktrees::<area>::<problem>` code. Only add help if the fix is known,
-  and don't repeat a cause in the message.
-- For I/O and other plain errors, use `.context()`, then `.code()`, `.suggestion()` or `.note()`.
-  For distinct or reusable errors, use an enum with `thiserror::Error` and `miette::Diagnostic`.
-  For one-offs, use `miette::diagnostic!`. Never use `miette!`, because its `Report` doesn't work
-  with `?` or `.context()` here.
-- Before adding context to an enum diagnostic, call `.diagnostic()`. Without it, the code compiles
-  but hides the enum's details.
+- Functions return `miette::Result`, unless their caller needs a typed error. Every error and
+  warning the user sees gets a `vscode_worktrees::<area>::<problem>` code. Only add help if the fix is known, and
+  don't repeat a cause in the message.
+- Give every one of them a type that derives `thiserror::Error` and `miette::Diagnostic`, even if
+  it's only used once. Put the message in `#[error]`, and the code, help and severity in
+  `#[diagnostic]`. Group related ones in an enum for each module. Use a `#[help]` field if the help
+  isn't fixed text.
+- If it wraps another error, such as an I/O error, make that its `source`. Keep the source typed. A
+  `Report` isn't an `Error`, so it can't be a source. Only make one at the end.
+- A type that's only used as a source doesn't need `Diagnostic` or a code. If it can hold different
+  errors, use `#[error(transparent)]` for them, so no cause is repeated or lost.
+- Use `wrap_err` to add a message and keep the code, help, severity and labels.
+- If a derived error's code depends on where it's used, as with `ParseError`, wrap it in a variant
+  with `#[error(transparent)]` and `#[diagnostic(forward(error), code(…))]`. `forward` keeps
+  everything the variant doesn't set.
+- Outside tests, don't use `diagnostic!` or `miette!`.
 - Never use `#[diagnostic_source]`, because JSON reports leave out that diagnostic's details.
+- Move errors instead of cloning or comparing them. The exception is the I/O error in a `Place`,
+  which is shared because the same place can be reported more than once.
+- `output::warn` shows any error as a warning. Watch mode reports every failed sync and every
+  warning, including repeats.
+- Don't use miette's hook or a `Report`'s `Debug` output to show reports. Use `report::json` and
+  `report::graphical`.
 - Convert every `gix` error with `git_error` in `src/repo.rs`, which keeps its causes.
 
 ## Toolchain
@@ -114,6 +129,7 @@ override the automatic choice.
 |---|---|
 | `build` / `check` | build / type-check |
 | `release` | build with the release profile (slower to build) |
+| `install` | build like `release`, and install `vscode-worktrees` to cargo's bin folder |
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |

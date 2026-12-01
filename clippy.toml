@@ -1,0 +1,19 @@
+# Dependencies that can have several versions, because other crates need different ones. Any others
+# still warn.
+allowed-duplicate-crates = [
+    # `gix` needs `parking_lot` 0.13, but its `prodash` needs 0.12. The other three are dependencies
+    # of `parking_lot` (`redox_syscall` is only for Redox).
+    "lock_api",
+    "parking_lot",
+    "parking_lot_core",
+    "redox_syscall",
+    # `gix` needs 0.17, but its `clru` needs 0.16.
+    "hashbrown",
+    # Never built. They're in the lockfile because of an optional dependency of `gix`'s `faster-hex`.
+    "bitflags",
+    "defmt",
+    # `miette`'s derive and `sysinfo`'s Windows crates need 2. Other derives need 3.
+    "syn",
+    # `miette` needs 0.1, but its `textwrap` needs 0.2.
+    "unicode-width",
+]

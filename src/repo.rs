@@ -1,21 +1,22 @@
 //! Everything that uses `gix`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::{fs, io};
 
 use gix::discover::upwards::Error as DiscoverError;
-use miette::{Severity, diagnostic};
+use miette::{Diagnostic, Result};
+use thiserror::Error;
 use tracing::debug;
 
-use crate::error::{AppError, Result};
 use crate::paths::{Place, is_missing};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub enum State {
     Live,
     Gone,
     /// It couldn't be checked, and this is why.
-    Unknown(AppError),
+    Unknown(CheckError),
 }
 
 impl State {
@@ -30,7 +31,7 @@ impl State {
 }
 
 /// A linked worktree that git lists.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Worktree {
     pub place: Place,
     pub state: State,
@@ -43,6 +44,67 @@ pub struct Snapshot {
     pub main: Option<Place>,
     /// Only the linked worktrees.
     pub worktrees: Vec<Worktree>,
+}
+
+/// Why a worktree couldn't be checked.
+#[derive(Debug, Error)]
+pub enum CheckError {
+    #[error(transparent)]
+    Disk(#[from] io::Error),
+    #[error(transparent)]
+    Place(#[from] Arc<io::Error>),
+    #[error(transparent)]
+    Git(#[from] RepoError),
+}
+
+/// Why git data couldn't be read.
+#[derive(Debug, Error)]
+pub enum DataError {
+    #[error(transparent)]
+    Disk(#[from] io::Error),
+    #[error(transparent)]
+    Place(#[from] Arc<io::Error>),
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error("this isn't a file")]
+    NotFile,
+}
+
+/// The text of a `gix` error, with all of its causes.
+#[derive(Debug, Error)]
+#[error("{message}")]
+pub struct GitError {
+    message: String,
+    source: Option<Box<GitError>>,
+}
+
+#[derive(Debug, Error, Diagnostic)]
+pub enum RepoError {
+    #[error("this isn't a git repo: {}", .root.display())]
+    #[diagnostic(
+        code(vscode_worktrees::repo::not_found),
+        help("run vscode-worktrees from the top of a git checkout")
+    )]
+    NotFound { root: PathBuf, source: GitError },
+    #[error("couldn't read git data at {}", .path.display())]
+    #[diagnostic(code(vscode_worktrees::repo::unreadable))]
+    Unreadable { path: PathBuf, source: DataError },
+    #[error("couldn't check whether git ignores {}", .file.display())]
+    #[diagnostic(code(vscode_worktrees::repo::ignore_check))]
+    IgnoreCheck { file: PathBuf, source: GitError },
+    #[error("this is a bare repo, which has no checkout to open: {}", .root.display())]
+    #[diagnostic(
+        code(vscode_worktrees::repo::bare),
+        help("run vscode-worktrees from one of the repo's worktrees")
+    )]
+    Bare { root: PathBuf },
+    #[error("this isn't the top of the repo")]
+    #[diagnostic(
+        code(vscode_worktrees::repo::not_top),
+        severity(Warning),
+        help("run vscode-worktrees from {}", .top.display())
+    )]
+    NotTop { top: PathBuf },
 }
 
 /// Checks that `root` is the top of a checkout.
@@ -58,22 +120,16 @@ pub fn check_root(root: &Path) -> Result<()> {
             )
         );
         if not_found {
-            git_error(e)
-                .context(format!("this isn't a git repo: {}", root.display()))
-                .code("vscode_worktrees::repo::not_found")
-                .suggestion("run vscode-worktrees from the top of a git checkout")
+            let root = root.to_owned();
+            let source = git_error(&e);
+            RepoError::NotFound { root, source }
         } else {
-            unreadable(root, git_error(e))
+            unreadable(root, git_error(&e))
         }
     })?;
     let Some(workdir) = repo.workdir() else {
-        return Err(diagnostic!(
-            code = "vscode_worktrees::repo::bare",
-            help = "run vscode-worktrees from one of the repo's worktrees",
-            "this is a bare repo, which has no checkout to open: {}",
-            root.display()
-        )
-        .into());
+        let root = root.to_owned();
+        return Err(RepoError::Bare { root }.into());
     };
     let top = Place::new(repo.current_dir(), workdir);
     let here = Place::new(repo.current_dir(), root);
@@ -82,26 +138,21 @@ pub fn check_root(root: &Path) -> Result<()> {
     }
     for place in [&here, &top] {
         if let Some(error) = place.error() {
-            return Err(unreadable(place.path(), error.clone()));
+            return Err(unreadable(place.path(), error).into());
         }
     }
-    Err(diagnostic!(
-        code = "vscode_worktrees::repo::not_top",
-        severity = Severity::Warning,
-        help = format!("run vscode-worktrees from {}", top.path().display()),
-        "this isn't the top of the repo"
-    )
-    .into())
+    let top = top.path().to_owned();
+    Err(RepoError::NotTop { top }.into())
 }
 
 /// Reads the checkouts of the repo that `root` is the top of. Fails if any of its git data can't
 /// be read.
 pub fn snapshot(root: &Path) -> Result<Snapshot> {
     // Unlike `discover`, this never searches parent folders.
-    let repo = gix::open(root).map_err(|e| unreadable(root, git_error(e)))?;
+    let repo = gix::open(root).map_err(|e| unreadable(root, git_error(&e)))?;
     let main = repo
         .main_repo()
-        .map_err(|e| unreadable(root, git_error(e)))?;
+        .map_err(|e| unreadable(root, git_error(&e)))?;
     let worktrees = list_worktrees(&repo)?;
     for Worktree { place, state } in &worktrees {
         let (path, state) = (place.path().display(), state.label());
@@ -122,7 +173,7 @@ pub fn checkout_state(folder: &Place) -> State {
         return State::Gone;
     }
     if let Some(error) = folder.error() {
-        return State::Unknown(error.clone());
+        return State::Unknown(error.into());
     }
 
     // `gix::open` gives the same error for a leftover folder and an invalid `.git` file, so find
@@ -132,27 +183,27 @@ pub fn checkout_state(folder: &Place) -> State {
         Ok(metadata) if metadata.is_dir() => return State::Gone,
         Ok(_) => {}
         Err(e) if is_missing(&e) => return State::Gone,
-        Err(e) => return State::Unknown(AppError::from_error(e)),
+        Err(e) => return State::Unknown(e.into()),
     }
     let target = match gix::discover::path::from_gitdir_file(&dot_git) {
         Ok(target) => target,
-        Err(e) => return State::Unknown(unreadable(&dot_git, git_error(e))),
+        Err(e) => return State::Unknown(unreadable(&dot_git, git_error(&e)).into()),
     };
     match fs::metadata(&target) {
         Ok(_) => {}
         Err(e) if is_missing(&e) => return State::Gone,
-        Err(e) => return State::Unknown(AppError::from_error(e)),
+        Err(e) => return State::Unknown(e.into()),
     }
 
     let listed = gix::open(folder.path())
-        .map_err(|e| unreadable(folder.path(), git_error(e)))
+        .map_err(|e| unreadable(folder.path(), git_error(&e)))
         .and_then(|repo| list_worktrees(&repo));
-    let worktrees = match listed {
+    let mut worktrees = match listed {
         Ok(worktrees) => worktrees,
-        Err(e) => return State::Unknown(e),
+        Err(e) => return State::Unknown(e.into()),
     };
-    if let Some(worktree) = worktrees.iter().find(|w| w.place.same(folder)) {
-        return worktree.state.clone();
+    if let Some(index) = worktrees.iter().position(|w| w.place.same(folder)) {
+        return worktrees.swap_remove(index).state;
     }
     // One that couldn't be checked could be this folder, written another way.
     worktrees
@@ -164,7 +215,7 @@ pub fn checkout_state(folder: &Place) -> State {
 
 /// The repo's own ignore file, which all of its checkouts share.
 pub fn exclude_file(root: &Path) -> Result<PathBuf> {
-    let repo = gix::open(root).map_err(|e| unreadable(root, git_error(e)))?;
+    let repo = gix::open(root).map_err(|e| unreadable(root, git_error(&e)))?;
     let common_dir = repo.current_dir().join(repo.common_dir());
     Ok(common_dir.join("info").join("exclude"))
 }
@@ -180,26 +231,22 @@ pub fn is_ignored(root: &Path, file_name: &str) -> Result<bool> {
     };
     check().map_err(|e| {
         let file = root.join(file_name);
-        git_error(e)
-            .context(format!(
-                "couldn't check whether git ignores {}",
-                file.display()
-            ))
-            .code("vscode_worktrees::repo::ignore_check")
+        let source = git_error(&e);
+        RepoError::IgnoreCheck { file, source }.into()
     })
 }
 
-fn list_worktrees(repo: &gix::Repository) -> Result<Vec<Worktree>> {
+fn list_worktrees(repo: &gix::Repository) -> Result<Vec<Worktree>, RepoError> {
     let data = repo.current_dir().join(repo.common_dir()).join("worktrees");
     check_gitdir_files(&data)?;
     let mut worktrees = Vec::new();
     for proxy in repo
         .worktrees()
-        .map_err(|e| unreadable(&data, git_error(e)))?
+        .map_err(|e| unreadable(&data, git_error(&e)))?
     {
         let base = proxy
             .base()
-            .map_err(|e| unreadable(proxy.git_dir(), git_error(e)))?;
+            .map_err(|e| unreadable(proxy.git_dir(), git_error(&e)))?;
         let place = worktree_place(proxy.git_dir(), &base)?;
         let state = worktree_state(&place, proxy.is_locked());
         worktrees.push(Worktree { place, state });
@@ -210,13 +257,12 @@ fn list_worktrees(repo: &gix::Repository) -> Result<Vec<Worktree>> {
 /// Git can save a worktree's path relative to its data folder, `git_dir`. If `git_dir` was reached
 /// through a link, resolving `..` by text can lead to the wrong folder. In that case, this starts
 /// from where `git_dir` really is, since no other way to write the path is known to be right.
-fn worktree_place(git_dir: &Path, base: &Path) -> Result<Place> {
+fn worktree_place(git_dir: &Path, base: &Path) -> Result<Place, RepoError> {
     let by_text = Place::new(git_dir, Place::new(git_dir, base).path());
     let Ok(relative) = base.strip_prefix(git_dir) else {
         return Ok(by_text);
     };
-    let real_git_dir =
-        fs::canonicalize(git_dir).map_err(|e| unreadable(git_dir, AppError::from_error(e)))?;
+    let real_git_dir = fs::canonicalize(git_dir).map_err(|e| unreadable(git_dir, e))?;
     let real = Place::new(&real_git_dir, relative);
     if by_text.same(&real) || (by_text.is_missing() && real.is_missing()) {
         Ok(by_text)
@@ -227,8 +273,8 @@ fn worktree_place(git_dir: &Path, base: &Path) -> Result<Place> {
 
 /// Fails if any worktree's `gitdir` can't be read, because `gix` silently skips those. This only
 /// checks git's own data. It isn't a way to find worktrees.
-fn check_gitdir_files(data: &Path) -> Result<()> {
-    let failed = |path: &Path, e| Err(unreadable(path, AppError::from_error(e)));
+fn check_gitdir_files(data: &Path) -> Result<(), RepoError> {
+    let failed = |path: &Path, e: io::Error| Err(unreadable(path, e));
     let entries = match fs::read_dir(data) {
         Ok(entries) => entries,
         Err(e) if is_missing(&e) => return Ok(()),
@@ -241,7 +287,7 @@ fn check_gitdir_files(data: &Path) -> Result<()> {
         };
         match fs::metadata(&gitdir) {
             Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err(unreadable(&gitdir, AppError::new("this isn't a file"))),
+            Ok(_) => return Err(unreadable(&gitdir, DataError::NotFile)),
             Err(e) if is_missing(&e) => {}
             Err(e) => return failed(&gitdir, e),
         }
@@ -259,37 +305,40 @@ fn worktree_state(base: &Place, locked: bool) -> State {
         Ok(metadata) if !metadata.is_dir() => return State::Gone,
         Ok(_) => {}
         Err(e) if is_missing(&e) => return State::Gone,
-        Err(e) => return State::Unknown(AppError::from_error(e)),
+        Err(e) => return State::Unknown(e.into()),
     }
     if let Some(error) = base.error() {
-        return State::Unknown(error.clone());
+        return State::Unknown(error.into());
     }
     if !locked {
         match fs::symlink_metadata(base.path().join(".git")) {
             Ok(_) => {}
             Err(e) if is_missing(&e) => return State::Gone,
-            Err(e) => return State::Unknown(AppError::from_error(e)),
+            Err(e) => return State::Unknown(e.into()),
         }
     }
     State::Live
 }
 
-/// Adds the path that `error` is about.
-fn unreadable(path: &Path, error: AppError) -> AppError {
-    error
-        .context(format!("couldn't read git data at {}", path.display()))
-        .code("vscode_worktrees::repo::unreadable")
+/// Adds the path that `source` is about.
+fn unreadable(path: &Path, source: impl Into<DataError>) -> RepoError {
+    let (path, source) = (path.to_owned(), source.into());
+    RepoError::Unreadable { path, source }
 }
 
 /// Keeps all of the error's causes. Its `source` also gives markers, which `iter_errors` leaves
 /// out.
-fn git_error(error: gix::Error) -> AppError {
+fn git_error(error: &gix::Error) -> GitError {
     let mut errors: Vec<_> = error.iter_errors().map(ToString::to_string).collect();
-    let last = errors.pop().unwrap_or_else(|| error.to_string());
-    errors
-        .into_iter()
-        .rev()
-        .fold(AppError::new(last), AppError::context)
+    let message = errors.pop().unwrap_or_else(|| error.to_string());
+    let last = GitError {
+        message,
+        source: None,
+    };
+    errors.into_iter().rev().fold(last, |source, message| {
+        let source = Some(Box::new(source));
+        GitError { message, source }
+    })
 }
 
 #[cfg(test)]
@@ -299,20 +348,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::error::value;
+    use crate::report::value;
     use crate::test_support::{TestRepo, git, link_dir};
 
     fn place(path: &Path) -> Place {
         Place::new(path, Path::new("."))
     }
 
-    fn state_of(snapshot: &Snapshot, path: &Path) -> Option<State> {
+    fn state_of<'a>(snapshot: &'a Snapshot, path: &Path) -> Option<&'a State> {
         let wanted = place(path);
         snapshot
             .worktrees
             .iter()
             .find(|w| w.place.same(&wanted))
-            .map(|w| w.state.clone())
+            .map(|w| &w.state)
     }
 
     #[test]
@@ -329,7 +378,7 @@ mod tests {
         git(&repo.base, &["init", "-q", "--bare", "bare.git"]);
 
         for root in [&repo.root, &linked, &link] {
-            assert_eq!(check_root(root), Ok(()));
+            assert!(check_root(root).is_ok(), "{root:?}");
         }
         for root in [&sub, &repo.base, &bare] {
             assert!(check_root(root).is_err(), "{root:?}");
@@ -342,7 +391,7 @@ mod tests {
         let (sub, bare) = (repo.root.join("sub"), repo.base.join("bare.git"));
         fs::create_dir(&sub).unwrap();
         git(&repo.base, &["init", "-q", "--bare", "bare.git"]);
-        let check = |root: &Path| value(&check_root(root).unwrap_err());
+        let check = |root: &Path| value(&*check_root(root).unwrap_err());
 
         let not_found = check(&repo.base);
         assert_eq!(not_found["code"], "vscode_worktrees::repo::not_found");
@@ -370,7 +419,7 @@ mod tests {
     #[test]
     fn git_errors_list_their_causes() {
         let repo = TestRepo::new();
-        let error = value(&snapshot(&repo.base.join("missing")).unwrap_err());
+        let error = value(&*snapshot(&repo.base.join("missing")).unwrap_err());
         let causes = error["causes"].as_array().unwrap();
         assert!(!causes.is_empty(), "{error}");
         assert!(!causes.contains(&json!("NotFound")), "{error}");
@@ -391,12 +440,13 @@ mod tests {
         for root in [&repo.root, &live] {
             let found = snapshot(root).unwrap();
             assert!(found.main.as_ref().unwrap().same(&place(&repo.root)));
-            assert_eq!(state_of(&found, &live), Some(State::Live));
+            assert!(matches!(state_of(&found, &live), Some(State::Live)));
             for path in [&gone, &locked, &left] {
-                assert_eq!(state_of(&found, path), Some(State::Gone), "{path:?}");
+                let state = state_of(&found, path);
+                assert!(matches!(state, Some(State::Gone)), "{path:?}: {state:?}");
             }
-            assert_eq!(state_of(&found, &forgot), None);
-            assert_eq!(state_of(&found, &repo.root), None);
+            assert!(state_of(&found, &forgot).is_none());
+            assert!(state_of(&found, &repo.root).is_none());
         }
     }
 
@@ -410,7 +460,8 @@ mod tests {
         );
         let found = snapshot(&repo.base.join("bw")).unwrap();
         assert!(found.main.is_none());
-        assert_eq!(state_of(&found, &repo.base.join("bw")), Some(State::Live));
+        let state = state_of(&found, &repo.base.join("bw"));
+        assert!(matches!(state, Some(State::Live)), "{state:?}");
 
         git(
             &repo.root,
@@ -426,11 +477,9 @@ mod tests {
             ],
         );
         let rel = repo.base.join("rel");
-        assert_eq!(
-            state_of(&snapshot(&repo.root).unwrap(), &rel),
-            Some(State::Live)
-        );
-        assert_eq!(checkout_state(&place(&rel)), State::Live);
+        let found = snapshot(&repo.root).unwrap();
+        assert!(matches!(state_of(&found, &rel), Some(State::Live)));
+        assert!(matches!(checkout_state(&place(&rel)), State::Live));
     }
 
     #[test]
@@ -451,7 +500,7 @@ mod tests {
         let sub = repo.root.join("sub");
         fs::create_dir(&sub).unwrap();
         assert!(snapshot(&sub).is_err());
-        assert_eq!(checkout_state(&place(&sub)), State::Gone);
+        assert!(matches!(checkout_state(&place(&sub)), State::Gone));
     }
 
     #[test]
@@ -467,9 +516,10 @@ mod tests {
         fs::copy(live.join(".git"), copy.join(".git")).unwrap(); // its repo doesn't list this folder
         fs::write(garbage.join(".git"), "garbage").unwrap();
 
-        assert_eq!(checkout_state(&place(&live)), State::Live);
+        assert!(matches!(checkout_state(&place(&live)), State::Live));
         for path in [&forgot, &copy, &repo.root, &repo.base.join("missing")] {
-            assert_eq!(checkout_state(&place(path)), State::Gone, "{path:?}");
+            let state = checkout_state(&place(path));
+            assert!(matches!(state, State::Gone), "{path:?}: {state:?}");
         }
         for path in [garbage.as_path(), Path::new("bad\0path")] {
             assert!(
@@ -508,7 +558,8 @@ mod tests {
         link_dir(&repo.root, &link);
 
         let found = snapshot(&link).unwrap();
-        assert_eq!(state_of(&found, &repo.base.join("rel")), Some(State::Live));
+        let state = state_of(&found, &repo.base.join("rel"));
+        assert!(matches!(state, Some(State::Live)), "{state:?}");
         // The path has to be right too, because it's written to the workspace file.
         assert!(found.worktrees[0].place.path().is_dir(), "{found:?}");
     }

@@ -4,17 +4,29 @@
 //! fields. Don't log a problem that's also reported.
 
 use std::env;
-use std::ffi::OsStr;
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
 
+use miette::{Diagnostic, Report};
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::{LogFormat, Cli};
-use crate::error::AppError;
 
 const DEFAULT: &str = "vscode_worktrees=warn";
 
+#[derive(Debug, thiserror::Error, Diagnostic)]
+#[error("RUST_LOG isn't valid: {value:?}")]
+#[diagnostic(
+    code(vscode_worktrees::log::filter),
+    help("note: vscode-worktrees uses the default, {}", DEFAULT)
+)]
+struct InvalidRustLog {
+    value: OsString,
+    source: Box<dyn Error + Send + Sync>,
+}
+
 /// Sets up logging. Returns a warning if `RUST_LOG` isn't valid.
-pub fn init(args: &Cli) -> Option<AppError> {
+pub fn init(args: &Cli) -> Option<Report> {
     let (filter, warning) = filter(args.verbose, env::var_os("RUST_LOG").as_deref());
     let logs = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(filter))
@@ -30,7 +42,7 @@ pub fn init(args: &Cli) -> Option<AppError> {
 }
 
 /// The filter to use, and a warning if `RUST_LOG` isn't valid. It only applies without `-v`.
-fn filter(verbose: u8, rust_log: Option<&OsStr>) -> (String, Option<AppError>) {
+fn filter(verbose: u8, rust_log: Option<&OsStr>) -> (String, Option<Report>) {
     match verbose {
         0 => {}
         1 => return ("vscode_worktrees=debug".to_owned(), None),
@@ -39,23 +51,16 @@ fn filter(verbose: u8, rust_log: Option<&OsStr>) -> (String, Option<AppError>) {
     let Some(value) = rust_log.filter(|value| !value.is_empty()) else {
         return (DEFAULT.to_owned(), None);
     };
-    let checked = value
-        .to_str()
-        .ok_or_else(|| AppError::new("it isn't valid Unicode"))
-        .and_then(|text| match EnvFilter::try_new(text) {
-            Ok(_) => Ok(text.to_owned()),
-            Err(e) => Err(AppError::from_error(e)),
-        });
-    match checked {
-        Ok(filter) => (filter, None),
-        Err(e) => {
-            let warning = e
-                .context(format!("RUST_LOG isn't valid: {value:?}"))
-                .code("vscode_worktrees::log::filter")
-                .note(format!("vscode-worktrees uses the default, {DEFAULT}"));
-            (DEFAULT.to_owned(), Some(warning))
-        }
-    }
+    let source = match value.to_str().map(|text| (text, EnvFilter::try_new(text))) {
+        Some((text, Ok(_))) => return (text.to_owned(), None),
+        Some((_, Err(e))) => e.into(),
+        None => "it isn't valid Unicode".into(),
+    };
+    let warning = InvalidRustLog {
+        value: value.to_owned(),
+        source,
+    };
+    (DEFAULT.to_owned(), Some(warning.into()))
 }
 
 fn format(chosen: Option<LogFormat>, json: bool) -> LogFormat {
@@ -99,12 +104,12 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::value;
+    use crate::report::value;
 
     fn assert_invalid(rust_log: &OsStr) {
         let (filter, warning) = filter(0, Some(rust_log));
         assert_eq!(filter, "vscode_worktrees=warn");
-        let warning = value(&warning.unwrap());
+        let warning = value(&*warning.unwrap());
         assert_eq!(warning["code"], "vscode_worktrees::log::filter");
         assert!(warning["help"].as_str().unwrap().starts_with("note: "));
     }
@@ -121,8 +126,9 @@ mod tests {
             (1, Some("gix=info"), "vscode_worktrees=debug"),
             (1, Some("!!!"), "vscode_worktrees=debug"),
         ] {
-            let found = filter(verbose, rust_log.map(OsStr::new));
-            assert_eq!(found, (expected.to_owned(), None), "{verbose} {rust_log:?}");
+            let (filter, warning) = filter(verbose, rust_log.map(OsStr::new));
+            assert_eq!(filter, expected, "{verbose} {rust_log:?}");
+            assert!(warning.is_none(), "{verbose} {rust_log:?}: {warning:?}");
         }
         assert_invalid(OsStr::new("!!!"));
     }
