@@ -1,31 +1,43 @@
 //! The async watch loop.
 
+use std::future::Future;
 use std::time::Duration;
 
+use smol::Timer;
 use smol::channel::Receiver;
 use tracing::{debug, trace};
 
 use crate::app::report_sync;
-use crate::folders::Synced;
-use crate::output::{self, Event};
-use crate::sync::{Gone, SyncError};
+use crate::ui::event::Event;
+use crate::ui::output;
+use crate::workspace::folders::Synced;
+use crate::workspace::sync::{Gone, SyncError};
 
 #[derive(Clone, Copy)]
 pub struct Timing {
-    /// How long to wait after a sync before the next one.
+    /// The longest time to wait after a sync before the next one.
     pub interval: Duration,
+    /// How long to wait after git's data changes, so that git can finish writing it. Other changes
+    /// in that time don't need their own sync.
+    pub settle: Duration,
     /// How long to wait before checking again for a missing workspace file.
     pub recheck: Duration,
 }
 
 pub const TIMING: Timing = Timing {
     interval: Duration::from_secs(30),
+    settle: Duration::from_millis(500),
     recheck: Duration::from_secs(1),
 };
 
-/// Syncs now, then keeps syncing until `stop` gets a message. Fails if the first sync does, or if
-/// the workspace file or the root is deleted.
-pub async fn watch<S>(sync: S, stop: Receiver<()>, timing: Timing) -> Result<(), SyncError>
+/// Syncs now, then when `changes` gets a message and at least every `timing.interval`, until
+/// `stop` gets one. Fails if the first sync does, or if the workspace file or the root is deleted.
+pub async fn watch<S>(
+    sync: S,
+    changes: Receiver<()>,
+    stop: Receiver<()>,
+    timing: Timing,
+) -> Result<(), SyncError>
 where
     S: Fn() -> Result<Synced, SyncError> + Clone + Send + 'static,
 {
@@ -47,13 +59,13 @@ where
 
     let mut failing = false;
     loop {
-        if stopped_during(timing.interval, &stop).await {
+        if stopped_during(next_sync(&changes, timing), &stop).await {
             return Ok(());
         }
         let mut result = run_sync().await;
         if let Err(SyncError::Gone(Gone::File(_))) = result {
             // Some programs briefly remove a file while saving it.
-            if stopped_during(timing.recheck, &stop).await {
+            if stopped_during(Timer::after(timing.recheck), &stop).await {
                 return Ok(());
             }
             trace!("checking again for the workspace file");
@@ -76,25 +88,46 @@ where
     }
 }
 
-/// Waits for `time`, or until `stop` gets a message. Returns whether it did.
-async fn stopped_during(time: Duration, stop: &Receiver<()>) -> bool {
+/// Waits until it's time to sync again.
+async fn next_sync(changes: &Receiver<()>, timing: Timing) {
+    let changed = async {
+        if changes.recv().await.is_err() {
+            // Nothing can send a message any more, so leave it to the timer.
+            smol::future::pending::<()>().await;
+        }
+        true
+    };
+    let timed_out = async {
+        Timer::after(timing.interval).await;
+        false
+    };
+    if smol::future::or(changed, timed_out).await {
+        debug!("git data changed");
+        Timer::after(timing.settle).await;
+    }
+    // The next sync sees every change so far. Later ones still get their own.
+    let _ = changes.try_recv();
+}
+
+/// Waits for `wait`, or until `stop` gets a message. Returns whether it did.
+async fn stopped_during(wait: impl Future, stop: &Receiver<()>) -> bool {
     let stopped = async {
         // This only fails if nothing can send a message any more, so stop then too.
         let _ = stop.recv().await;
         true
     };
-    let timed_out = async {
-        smol::Timer::after(time).await;
+    let finished = async {
+        wait.await;
         false
     };
     // `or` checks its first future first, so stopping wins if both are ready.
-    smol::future::or(stopped, timed_out).await
+    smol::future::or(stopped, finished).await
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -102,16 +135,27 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::logging::capture;
-    use crate::output::Line;
-    use crate::report::value;
+    use crate::ui::logging::capture;
+    use crate::ui::output::Line;
+    use crate::ui::report::value;
 
     const FAST: Timing = Timing {
         interval: Duration::from_millis(1),
+        settle: Duration::from_millis(1),
         recheck: Duration::from_millis(1),
+    };
+    /// Only syncs again if something changes.
+    const HOUR: Timing = Timing {
+        interval: Duration::from_secs(3600),
+        ..FAST
     };
 
     type Outcome = Result<Synced, SyncError>;
+
+    /// For tests where nothing changes. It's closed, so this also checks that the timer still works.
+    fn no_changes() -> Receiver<()> {
+        smol::channel::bounded(1).1
+    }
 
     /// Plays back `outcomes`, then stops. Also returns how many of them were used.
     fn run(outcomes: Vec<Outcome>) -> (Result<(), SyncError>, Vec<Line>, usize) {
@@ -129,7 +173,8 @@ mod tests {
                 next
             }
         };
-        let (result, lines) = output::capture(|| smol::block_on(watch(sync, stop, FAST)));
+        let (result, lines) =
+            output::capture(|| smol::block_on(watch(sync, no_changes(), stop, FAST)));
         let used = total - queue.lock().unwrap().len();
         (result, lines, used)
     }
@@ -263,14 +308,53 @@ mod tests {
                 Ok(quiet())
             }
         };
-        let hour = Timing {
-            interval: Duration::from_secs(3600),
-            ..FAST
-        };
         let started = Instant::now();
-        let result = smol::block_on(watch(sync, stop, hour));
+        let result = smol::block_on(watch(sync, no_changes(), stop, HOUR));
         result.unwrap();
         assert!(finished.load(Ordering::SeqCst));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_change_syncs_once_it_settles_even_if_it_came_during_a_sync() {
+        let settle = Duration::from_millis(100);
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let (change, changes) = smol::channel::bounded(1);
+        let (send, stop) = smol::channel::bounded(1);
+        let sync = {
+            let syncs = syncs.clone();
+            move || {
+                // The first two syncs each see a change, so there's one more after each of them.
+                if syncs.fetch_add(1, Ordering::SeqCst) < 2 {
+                    let _ = change.try_send(());
+                } else {
+                    let _ = send.try_send(());
+                }
+                Ok(quiet())
+            }
+        };
+        let started = Instant::now();
+        let timing = Timing { settle, ..HOUR };
+        smol::block_on(watch(sync, changes, stop, timing)).unwrap();
+        assert_eq!(syncs.load(Ordering::SeqCst), 3);
+        assert!(started.elapsed() >= settle * 2);
+    }
+
+    #[test]
+    fn changes_while_settling_do_not_get_their_own_sync() {
+        let (change, changes) = smol::channel::bounded(1);
+        change.try_send(()).unwrap();
+        let timing = Timing {
+            settle: Duration::from_millis(100),
+            ..HOUR
+        };
+        smol::block_on(async {
+            let more = async {
+                Timer::after(Duration::from_millis(20)).await;
+                change.try_send(()).unwrap();
+            };
+            smol::future::zip(next_sync(&changes, timing), more).await;
+        });
+        assert!(changes.is_empty());
     }
 }

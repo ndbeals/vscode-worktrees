@@ -6,10 +6,10 @@ use std::{fs, io};
 use miette::{Diagnostic, Report};
 use tracing::debug;
 
-use crate::files::replace;
-use crate::folders::{Synced, sync_folders};
-use crate::paths::{Place, is_missing};
-use crate::repo::{checkout_state, snapshot};
+use crate::system::files::replace;
+use crate::system::paths::{Place, is_missing};
+use crate::system::repo::{checkout_state, snapshot};
+use crate::workspace::folders::{Synced, sync_folders};
 
 /// What to sync.
 #[derive(Clone, Debug)]
@@ -118,8 +118,8 @@ mod tests {
     use miette::diagnostic;
 
     use super::*;
-    use crate::report::value;
     use crate::test_support::{TestRepo, git};
+    use crate::ui::report::value;
 
     const EMPTY: &str = "{\n\t\"folders\": [],\n\t\"settings\": {}\n}\n";
 

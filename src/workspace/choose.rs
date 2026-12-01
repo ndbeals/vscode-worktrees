@@ -8,10 +8,10 @@ use miette::{Diagnostic, Result};
 use thiserror::Error;
 use tracing::debug;
 
-use crate::folders::folder_paths;
-use crate::output;
-use crate::paths::{Place, is_missing};
-use crate::vscode::{VsCode, Window, WindowsError};
+use crate::system::paths::{Place, is_missing};
+use crate::system::vscode::{VsCode, Window, WindowsError};
+use crate::ui::output;
+use crate::workspace::folders::folder_paths;
 
 #[derive(Debug, PartialEq)]
 pub enum Choice {
@@ -237,10 +237,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::logging::capture;
-    use crate::output::warnings;
-    use crate::report::value;
-    use crate::vscode::fake;
+    use crate::system::vscode::fake;
+    use crate::ui::logging::capture;
+    use crate::ui::output::warnings;
+    use crate::ui::report::value;
 
     struct Setup {
         tmp: TempDir,

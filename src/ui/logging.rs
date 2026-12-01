@@ -10,7 +10,7 @@ use std::ffi::{OsStr, OsString};
 use miette::{Diagnostic, Report};
 use tracing_subscriber::EnvFilter;
 
-use crate::cli::{LogFormat, Cli};
+use crate::ui::flags::{LogFormat, OutputFlags};
 
 const DEFAULT: &str = "vscode_worktrees=warn";
 
@@ -26,14 +26,14 @@ struct InvalidRustLog {
 }
 
 /// Sets up logging. Returns a warning if `RUST_LOG` isn't valid.
-pub fn init(args: &Cli) -> Option<Report> {
-    let (filter, warning) = filter(args.verbose, env::var_os("RUST_LOG").as_deref());
+pub fn init(flags: &OutputFlags) -> Option<Report> {
+    let (filter, warning) = filter(flags.verbose, env::var_os("RUST_LOG").as_deref());
     let logs = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(filter))
         .with_writer(anstream::stderr)
         // It would panic while reporting that it can't write to a closed stderr.
         .log_internal_errors(false);
-    match format(args.log_format, args.json) {
+    match flags.log_format {
         // The writer removes the colour when it isn't wanted.
         LogFormat::Pretty => logs.with_ansi(true).init(),
         LogFormat::Json => logs.json().with_ansi(false).init(),
@@ -61,14 +61,6 @@ fn filter(verbose: u8, rust_log: Option<&OsStr>) -> (String, Option<Report>) {
         source,
     };
     (DEFAULT.to_owned(), Some(warning.into()))
-}
-
-fn format(chosen: Option<LogFormat>, json: bool) -> LogFormat {
-    chosen.unwrap_or(if json {
-        LogFormat::Json
-    } else {
-        LogFormat::Pretty
-    })
 }
 
 /// Runs something, and also returns everything it logged on this thread.
@@ -104,7 +96,7 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::report::value;
+    use crate::ui::report::value;
 
     fn assert_invalid(rust_log: &OsStr) {
         let (filter, warning) = filter(0, Some(rust_log));
@@ -138,16 +130,5 @@ mod tests {
     fn rust_log_that_is_not_unicode_is_not_valid() {
         use std::os::unix::ffi::OsStrExt;
         assert_invalid(OsStr::from_bytes(b"\xff"));
-    }
-
-    #[test]
-    fn format_follows_json_unless_chosen() {
-        for json in [false, true] {
-            for chosen in [LogFormat::Pretty, LogFormat::Json] {
-                assert_eq!(format(Some(chosen), json), chosen);
-            }
-        }
-        assert_eq!(format(None, false), LogFormat::Pretty);
-        assert_eq!(format(None, true), LogFormat::Json);
     }
 }

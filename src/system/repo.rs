@@ -9,7 +9,7 @@ use miette::{Diagnostic, Result};
 use thiserror::Error;
 use tracing::debug;
 
-use crate::paths::{Place, is_missing};
+use crate::system::paths::{Place, is_missing};
 
 #[derive(Debug)]
 pub enum State {
@@ -213,11 +213,15 @@ pub fn checkout_state(folder: &Place) -> State {
         .unwrap_or(State::Gone)
 }
 
+/// The folder with the git data that all of the repo's checkouts share.
+pub fn common_dir(root: &Path) -> Result<PathBuf> {
+    let repo = gix::open(root).map_err(|e| unreadable(root, git_error(&e)))?;
+    Ok(repo.current_dir().join(repo.common_dir()))
+}
+
 /// The repo's own ignore file, which all of its checkouts share.
 pub fn exclude_file(root: &Path) -> Result<PathBuf> {
-    let repo = gix::open(root).map_err(|e| unreadable(root, git_error(&e)))?;
-    let common_dir = repo.current_dir().join(repo.common_dir());
-    Ok(common_dir.join("info").join("exclude"))
+    Ok(common_dir(root)?.join("info").join("exclude"))
 }
 
 /// Whether git ignores `file_name`, directly in `root`.
@@ -348,8 +352,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::report::value;
     use crate::test_support::{TestRepo, git, link_dir};
+    use crate::ui::report::value;
 
     fn place(path: &Path) -> Place {
         Place::new(path, Path::new("."))

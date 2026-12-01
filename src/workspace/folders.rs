@@ -12,9 +12,9 @@ use miette::{Diagnostic, Report, Result};
 use thiserror::Error;
 use tracing::{debug, trace};
 
-use crate::paths::Place;
-use crate::repo::{CheckError, Snapshot, State, Worktree};
-use crate::report::ParseError;
+use crate::system::paths::Place;
+use crate::system::repo::{CheckError, Snapshot, State, Worktree};
+use crate::ui::report::ParseError;
 
 /// Marks an entry that `vscode-worktrees` can remove once its worktree is gone. Only `true` counts.
 const MARKER: &str = "vscode-worktrees-managed";
@@ -265,8 +265,8 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::report::{self, value};
     use crate::test_support::link_dir;
+    use crate::ui::report::{self, value};
 
     const ONLY_ROOT: &str =
         "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \".\"\n\t\t}\n\t],\n\t\"settings\": {}\n}";

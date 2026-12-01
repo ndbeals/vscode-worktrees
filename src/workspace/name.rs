@@ -8,9 +8,9 @@ use serde::Deserialize;
 use thiserror::Error;
 use tracing::{debug, trace};
 
-use crate::output;
-use crate::paths::is_missing;
-use crate::report::ParseError;
+use crate::system::paths::is_missing;
+use crate::ui::output;
+use crate::ui::report::ParseError;
 
 #[derive(Debug, Error, Diagnostic)]
 enum NameError {
@@ -225,8 +225,8 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::output::warnings;
-    use crate::report::{self, value};
+    use crate::ui::output::warnings;
+    use crate::ui::report::{self, value};
 
     struct Fake(Option<&'static str>, bool, u8);
 

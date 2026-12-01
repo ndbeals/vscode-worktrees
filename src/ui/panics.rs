@@ -7,7 +7,7 @@ use std::{env, panic};
 
 use miette::Diagnostic;
 
-use crate::output;
+use crate::ui::output;
 
 /// Its source is the panic's own message.
 #[derive(Debug, thiserror::Error, Diagnostic)]
@@ -55,8 +55,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::output::Settings;
-    use crate::report::{self, value};
+    use crate::ui::output::Settings;
+    use crate::ui::report::{self, value};
 
     #[test]
     fn a_panic_has_the_agreed_report() {
@@ -118,7 +118,7 @@ mod tests {
             for backtrace in [None, Some("1")] {
                 let mut child = Command::new(env::current_exe().unwrap());
                 child
-                    .args(["--exact", "panics::tests::crash_in_child"])
+                    .args(["--exact", "ui::panics::tests::crash_in_child"])
                     .args(["--ignored", "--nocapture"])
                     .env("VSCODE_WORKTREES_TEST_PANIC", format)
                     .env_remove("RUST_BACKTRACE");

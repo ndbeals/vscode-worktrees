@@ -14,7 +14,7 @@ use thiserror::Error;
 use tracing::debug;
 use url::Url;
 
-use crate::paths::{Place, is_missing};
+use crate::system::paths::{Place, is_missing};
 
 /// What an open window shows. Windows that show neither, and remote ones, are left out.
 #[derive(Clone, Debug, PartialEq)]

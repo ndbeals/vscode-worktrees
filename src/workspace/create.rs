@@ -7,10 +7,10 @@ use miette::{Diagnostic, Result};
 use thiserror::Error;
 use tracing::debug;
 
-use crate::files;
-use crate::output;
-use crate::paths::is_missing;
-use crate::repo::{exclude_file, is_ignored};
+use crate::system::files;
+use crate::system::paths::is_missing;
+use crate::system::repo::{exclude_file, is_ignored};
+use crate::ui::output;
 
 const NEW_FILE: &str =
     "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \".\"\n\t\t}\n\t],\n\t\"settings\": {}\n}\n";
@@ -109,9 +109,9 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::output::warnings;
-    use crate::report::value;
     use crate::test_support::{TestRepo, git};
+    use crate::ui::output::warnings;
+    use crate::ui::report::value;
 
     fn exclude(repo: &TestRepo) -> PathBuf {
         repo.root.join(".git/info/exclude")

@@ -70,7 +70,7 @@ These were checked in the crates' source:
 - `smol::unblock` passes a panic on to the code that awaits it (`propagate_panic(true)`).
 - `Cli::parse()` prints bad arguments and exits by itself. `parse_from` returns an error instead, and
   also returns `--help` and `--version` as errors. `embedded_outcome` returns what to print and the
-  exit status, for both.
+  exit status, for both. `vscode-worktrees` uses `parse()`, so there's no need to check the raw arguments.
 
 ## Approaches
 
@@ -117,7 +117,7 @@ Rust version, using stand-ins for miette's types.
 | | stdout | stderr |
 |---|---|---|
 | Default | Coloured messages | miette reports and readable logs |
-| `--json` | Events, one JSON object per line | JSON reports and JSON logs, one object per line |
+| `--json` | Events, one JSON object per line | JSON reports and JSON logs, one object per line. Bad arguments are always text. |
 
 - Every event has `event`, every report has `severity`, and every log has `level`, so callers can
   tell them apart. A log doesn't have a top-level `severity`.
@@ -146,7 +146,8 @@ success. exiting
   too, and the other messages have no colour.
 - Columns are padded to line up, as today.
 
-**(call)** `anstream`'s rules decide colour for everything, separately for stdout and stderr.
+**(call)** `anstream`'s rules decide colour for everything except what `usage-rs` prints itself,
+separately for stdout and stderr.
 By default, there's no colour if that stream is redirected, or if `NO_COLOR` is set. `--color` and
 `--no-color` override this for both streams, by setting `anstream`'s global choice. Pass its choice for stderr
 to `MietteHandlerOpts::color`, and write logs through `anstream::stderr`. Otherwise miette and
@@ -224,12 +225,11 @@ vscode_worktrees::choose::several_open
   text inside strings. `serde_json` rejects these raw characters too, so this has to happen before
   it reads the handler's output.
 
-**Codes (call).** They're all `vscode_worktrees::<area>::<problem>`. These are the ones callers are most likely to
+**Codes (call).** They're all `vscode_worktrees::<area>::<problem>`. Bad arguments don't have one. These are the ones callers are most likely to
 need. The builder adds one for every other error and warning, in the same style:
 
 | Code | When | Help |
 |---|---|---|
-| `vscode_worktrees::cli::usage` | Bad arguments, only with `--json` | |
 | `vscode_worktrees::repo::not_found` | Not in a git repo | Run it from the top of a git checkout |
 | `vscode_worktrees::repo::bare` | A bare repo | Run it from one of the repo's worktrees |
 | `vscode_worktrees::repo::not_top` | In a subfolder (a warning) | Run it from the repo root, with its path |
@@ -264,8 +264,7 @@ by default and one JSON line with `--json`, and follows the same colour rules. *
   JSON stays on one line. Otherwise, a note says to set `RUST_BACKTRACE=1` to see one. The release
   profile's `strip = true` removes most function names and line numbers from it.
 - `vscode-worktrees` sets its own panic hook, because miette's can't write JSON. Set it before parsing the
-  arguments. Until they're parsed, it goes by an exact `--json`, `--color` or `--no-color` in the raw
-  arguments, before any `--`. After that, it uses the parsed flags.
+  arguments. It uses the default settings until they're parsed, then the parsed flags.
 - The hook ignores a failed write to stderr, because a second panic there would stop it reporting
   the first.
 - Each panic gives exactly one report, including one inside `smol::unblock`. `vscode-worktrees` doesn't catch
@@ -277,7 +276,7 @@ All of these are global, like `-w`.
 
 | Flag | Does |
 |---|---|
-| `--json` | Writes events, reports and logs as JSON |
+| `--json` | Writes events, reports and logs as JSON, but not bad arguments |
 | `-v`, `--verbose` | Debug logs; `-vv`, or using it twice, adds trace logs. **(call)** More than two is the same as two. |
 | `-q`, `--quiet` | **(call)** Hides everything `vscode-worktrees` normally writes to stdout, including JSON events. Errors, warnings and panics still go to stderr, and logs don't change. |
 | `--color`, `--no-color` | Turns colour on or off for both streams. **(call)** They override `NO_COLOR` and similar variables. JSON never has colour, even with `--color`. |
@@ -285,20 +284,19 @@ All of these are global, like `-w`.
 
 **(call)** `-q` with `-v`, and `--color` with `--no-color`, are bad arguments, because they ask for
 opposite things. `-q` doesn't change exit codes or what `vscode-worktrees` does to files, and doesn't hide
-`--help` or `--version`. `--no-color` also applies to `usage-rs`'s own help and errors, using the
-raw arguments if needed. `--color` doesn't have to, because `usage-rs` chooses when to use its own
-colours.
+`--help` or `--version`. `--color` and `--no-color` don't affect `usage-rs`'s own help and errors.
+It chooses when to use its own colours, and follows `NO_COLOR`.
 
 `-V` still shows the version. Apart from setting the panic hook, parsing the arguments and then
 setting up logging come before anything else.
 
 **(call) Bad arguments:**
 
-- Without `--json`, `usage-rs` shows its own error, as today. It already points to the mistake.
-- With `--json`, print a JSON report to stderr with the code `vscode_worktrees::cli::usage`, and `usage-rs`'s
-  plain-text error as the message. The flags haven't been parsed at that point, so look for an exact
-  `--json` in the raw arguments, before any `--`.
-- Both exit with code 2, as today. `--help` and `--version` still work and exit with 0.
+- `usage-rs` shows its own error on stderr, even with `--json`. It already points to the mistake.
+  **Changed by the user:** this was a JSON report with `--json`, with the code `vscode_worktrees::cli::usage`.
+  That needed a check of the raw arguments, because a failed parse doesn't return any flags. Programs
+  can use the exit code instead.
+- The exit code is 2, as today. `--help` and `--version` still work and exit with 0.
 
 ### Logs
 
@@ -443,8 +441,8 @@ Cover at least:
   text before the mistake. Also a broken `Cargo.toml`. Check each label's position.
 - **Flags:** each one before and after `watch`, `-v` and `-vv`, every `--json` and `--log-format`
   combination, and `RUST_LOG` with and without `-v`, empty, and not valid.
-- **Bad arguments:** with and without `--json`, including a `--json` after `--`. Also `--help` and
-  `--version` with `--json`.
+- **Bad arguments:** text and exit code 2, with and without `--json`. Also `--help` and `--version`
+  with `--json`.
 - **Quiet:** with `-q`, stdout is empty in both formats and both modes, files still change, and
   warnings and errors still appear. `-q` with `-v` exits with code 2.
 - **Panics:** exactly one report in each format, including from `smol::unblock` and with `-q`, with

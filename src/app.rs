@@ -1,27 +1,35 @@
-//! Connects the modules.
+//! The commands' context, and the steps they share.
 
 use std::path::{Path, PathBuf};
+use std::{env, io};
 
 use miette::{Diagnostic, Result};
 use thiserror::Error;
 use tracing::debug;
 
-use crate::choose::{Choice, Selection, choose};
-use crate::create::create;
-use crate::folders::Synced;
-use crate::name::{generate, without_extension};
-use crate::output::{self, Event, Reason};
-use crate::paths::Place;
-use crate::repo::check_root;
-use crate::sync::{Target, sync};
-use crate::vscode::VsCode;
-use crate::watch::{TIMING, watch};
+use crate::system::paths::Place;
+use crate::system::repo::check_root;
+use crate::system::vscode::VsCode;
+use crate::ui::event::{Event, Reason};
+use crate::ui::output;
+use crate::workspace::choose::{Choice, Selection, choose};
+use crate::workspace::create::create;
+use crate::workspace::folders::Synced;
+use crate::workspace::name::{generate, without_extension};
+use crate::workspace::sync::Target;
 
 #[derive(Debug, Error, Diagnostic)]
 enum RunError {
-    #[error("can't set up Ctrl+C")]
-    #[diagnostic(code(vscode_worktrees::cli::ctrl_c))]
-    CtrlC { source: ctrlc::Error },
+    #[error("can't read the current folder")]
+    #[diagnostic(code(vscode_worktrees::cli::folder))]
+    Folder { source: io::Error },
+}
+
+/// What every command is given.
+pub struct Context {
+    /// The `-w` value.
+    pub workspace: Option<String>,
+    pub vscode: VsCode,
 }
 
 /// Checks the root, then chooses or creates its workspace file. `flag` is the `-w` value.
@@ -78,7 +86,7 @@ fn display_name(root: &Path, file: &Path) -> String {
     }
 }
 
-fn file_name(file: &Path) -> String {
+pub fn file_name(file: &Path) -> String {
     file.file_name()
         .unwrap_or(file.as_os_str())
         .to_string_lossy()
@@ -115,49 +123,12 @@ pub fn report_sync(synced: Synced) {
         .for_each(|event| output::event(&event));
 }
 
-fn log_start(root: &Path, mode: &str) {
+/// Finds the current folder, then prepares it. `mode` is only for logs.
+pub fn start(context: Context, mode: &'static str) -> Result<Target> {
+    let root = env::current_dir().map_err(|source| RunError::Folder { source })?;
     let version = env!("CARGO_PKG_VERSION");
     debug!(root = %root.display(), version, mode, "starting");
-}
-
-/// Syncs once. `flag` is the `-w` value.
-pub async fn run_once(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<()> {
-    log_start(&root, "once");
-    let target = prepare_and_print(root, flag, vscode).await?;
-    let file = target.file.clone();
-    let synced = smol::unblock(move || sync(&target)).await?;
-
-    let changed = synced.changed();
-    report_sync(synced);
-    if !changed {
-        let name = file_name(&file);
-        output::event(&Event::UpToDate { name, file });
-    }
-    output::event(&Event::Done { changed });
-    Ok(())
-}
-
-/// Runs `prepare` on the blocking thread pool.
-async fn prepare_and_print(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<Target> {
-    smol::unblock(move || prepare(&root, flag.as_deref(), &vscode)).await
-}
-
-/// Keeps syncing until Ctrl+C. `flag` is the `-w` value.
-pub async fn run_watch(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<()> {
-    log_start(&root, "watch");
-    // Set this up first, so that Ctrl+C never interrupts creating the file.
-    let (send, stop) = smol::channel::bounded(1);
-    ctrlc::set_handler(move || {
-        // If this is full, it's already stopping.
-        let _ = send.try_send(());
-    })
-    .map_err(|source| RunError::CtrlC { source })?;
-
-    let target = prepare_and_print(root, flag, vscode).await?;
-    let sync = move || sync(&target);
-    watch(sync, stop, TIMING).await?;
-    output::event(&Event::Stopped);
-    Ok(())
+    prepare(&root, context.workspace.as_deref(), &context.vscode)
 }
 
 #[cfg(test)]
@@ -165,9 +136,9 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::output::Line;
+    use crate::system::vscode::{Window, fake};
     use crate::test_support::TestRepo;
-    use crate::vscode::{Window, fake};
+    use crate::ui::output::Line;
 
     fn prepared(repo: &TestRepo, flag: Option<&str>, windows: &[Window]) -> (Target, Vec<Line>) {
         let vscode = fake(&repo.base.join("data"), windows);

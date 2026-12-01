@@ -12,6 +12,7 @@ ctrlc = "3.5.3"
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "excludes", "parallel"] }
 jsonc-parser = { version = "0.34.0", features = ["cst"] }
 miette = { version = "7.6.0", features = ["fancy"] }
+notify = "9.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smol = "2.0.2"
