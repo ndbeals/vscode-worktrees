@@ -47,6 +47,10 @@ SCCACHE_CLIENT_SIDE = "0"
 description = "Build the tool"
 run = "cargo build"
 
+[tasks.release]
+description = "Build the tool with the release profile"
+run = "cargo build --release"
+
 [tasks.check]
 description = "Type-check everything, including tests"
 run = "cargo check --all-targets"

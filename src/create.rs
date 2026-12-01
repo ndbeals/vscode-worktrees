@@ -3,6 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use miette::diagnostic;
+use tracing::debug;
+
+use crate::error::{AppError, AppResultExt, ContextExt, Result};
 use crate::files;
 use crate::paths::is_missing;
 use crate::repo::{exclude_file, is_ignored};
@@ -12,25 +16,30 @@ const NEW_FILE: &str =
 
 /// Creates `<name>.code-workspace` in `root`, ignored through git's `info/exclude`, and returns
 /// its path. Never overwrites a file.
-pub fn create(root: &Path, name: &str, warn: &mut dyn FnMut(String)) -> Result<PathBuf, String> {
+pub fn create(root: &Path, name: &str, warn: &mut dyn FnMut(AppError)) -> Result<PathBuf> {
     let file_name = format!("{name}.code-workspace");
     // Add the rule first. In the other order, a failure would leave a file that the next run uses
     // without ignoring it.
-    if !is_ignored(root, &file_name)? {
+    let needed = !is_ignored(root, &file_name)?;
+    debug!(file_name, needed, "checked ignore rule");
+    if needed {
         add_rule(&exclude_file(root)?, &rule_for(&file_name))?;
         if !is_ignored(root, &file_name)? {
-            warn(format!(
+            let warning = diagnostic!(
+                code = "vscode_worktrees::create::not_ignored",
                 "git doesn't ignore {file_name}, because another ignore rule includes it again"
-            ));
+            );
+            warn(warning.into());
         }
     }
     let file = root.join(file_name);
     files::create_new(&file, NEW_FILE.as_bytes())
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+        .with_context(|| format!("couldn't create {}", file.display()))
+        .code("vscode_worktrees::create::file")?;
     Ok(file)
 }
 
-fn add_rule(exclude: &Path, rule: &str) -> Result<(), String> {
+fn add_rule(exclude: &Path, rule: &str) -> Result<()> {
     let added = match fs::read(exclude) {
         Ok(existing) => {
             let updated = with_rule(&existing, rule);
@@ -45,7 +54,9 @@ fn add_rule(exclude: &Path, rule: &str) -> Result<(), String> {
             .and_then(|()| files::create_new(exclude, &with_rule(b"", rule))),
         Err(e) => Err(e),
     };
-    added.map_err(|e| format!("{}: {e}", exclude.display()))
+    added
+        .with_context(|| format!("couldn't add an ignore rule to {}", exclude.display()))
+        .code("vscode_worktrees::create::exclude")
 }
 
 /// The gitignore rule for a file at the top of a checkout.
@@ -84,15 +95,17 @@ fn with_rule(existing: &[u8], rule: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::value;
     use crate::test_support::{TestRepo, git};
 
     fn exclude(repo: &TestRepo) -> PathBuf {
         repo.root.join(".git/info/exclude")
     }
 
-    fn create_a(root: &Path) -> (Result<PathBuf, String>, Vec<String>) {
+    fn create_a(root: &Path) -> (Result<PathBuf>, Vec<AppError>) {
         let mut warnings = vec![];
-        (create(root, "a", &mut |text| warnings.push(text)), warnings)
+        let file = create(root, "a", &mut |error| warnings.push(error));
+        (file, warnings)
     }
 
     #[test]
@@ -146,6 +159,7 @@ mod tests {
         for _ in 0..2 {
             let (file, warnings) = create_a(&repo.root);
             assert_eq!(warnings.len(), 1);
+            assert_eq!(value(&warnings[0])["code"], "vscode_worktrees::create::not_ignored");
             fs::remove_file(file.unwrap()).unwrap();
         }
         let rules = fs::read_to_string(exclude(&repo)).unwrap();
@@ -157,7 +171,8 @@ mod tests {
         let repo = TestRepo::new();
         let _ = fs::remove_file(exclude(&repo));
         fs::create_dir_all(exclude(&repo)).unwrap();
-        assert!(create_a(&repo.root).0.is_err());
+        let error = create_a(&repo.root).0.unwrap_err();
+        assert_eq!(value(&error)["code"], "vscode_worktrees::create::exclude");
         assert!(!repo.root.join("a.code-workspace").exists());
     }
 
@@ -166,7 +181,8 @@ mod tests {
         let repo = TestRepo::new();
         let file = repo.root.join("a.code-workspace");
         fs::write(&file, "mine").unwrap();
-        assert!(create_a(&repo.root).0.is_err());
+        let error = create_a(&repo.root).0.unwrap_err();
+        assert_eq!(value(&error)["code"], "vscode_worktrees::create::file");
         assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
     }
 
@@ -195,7 +211,7 @@ mod tests {
             r"/we\[ird\]\*\?.code-workspace"
         );
         let repo = TestRepo::new();
-        create(&repo.root, "#we[ird]!", &mut |text| panic!("{text}")).unwrap();
+        create(&repo.root, "#we[ird]!", &mut |error| panic!("{error:?}")).unwrap();
         assert_eq!(
             git(
                 &repo.root,

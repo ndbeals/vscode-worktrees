@@ -1,8 +1,12 @@
 //! One sync, from disk to disk.
 
-use std::path::{Path, PathBuf};
-use std::{fmt, fs};
+use std::fs;
+use std::path::PathBuf;
 
+use miette::Diagnostic;
+use tracing::debug;
+
+use crate::error::{AppError, AppResultExt, ContextExt};
 use crate::files::replace;
 use crate::folders::{Synced, sync_folders};
 use crate::paths::{Place, is_missing};
@@ -17,23 +21,44 @@ pub struct Target {
     pub file: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum SyncError {
-    FileMissing(PathBuf),
-    RootMissing(PathBuf),
-    Failed(String),
+/// Something that was deleted, so there's nothing left to sync.
+#[derive(Clone, Debug, PartialEq, thiserror::Error, Diagnostic)]
+pub enum Gone {
+    #[error("the workspace file was deleted: {}", .0.display())]
+    #[diagnostic(
+        code(vscode_worktrees::workspace::deleted),
+        help("run vscode-worktrees again to choose or create one")
+    )]
+    File(PathBuf),
+    #[error("the repo folder was deleted: {}", .0.display())]
+    #[diagnostic(code(vscode_worktrees::sync::root_deleted))]
+    Root(PathBuf),
 }
 
-impl fmt::Display for SyncError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SyncError::FileMissing(path) => {
-                write!(f, "the workspace file was deleted: {}", path.display())
-            }
-            SyncError::RootMissing(path) => {
-                write!(f, "the repo folder was deleted: {}", path.display())
-            }
-            SyncError::Failed(error) => f.write_str(error),
+/// It can't be a `Diagnostic`, because `AppError` isn't one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SyncError {
+    Gone(Gone),
+    Failed(AppError),
+}
+
+impl From<Gone> for SyncError {
+    fn from(gone: Gone) -> SyncError {
+        SyncError::Gone(gone)
+    }
+}
+
+impl From<AppError> for SyncError {
+    fn from(error: AppError) -> SyncError {
+        SyncError::Failed(error)
+    }
+}
+
+impl From<SyncError> for AppError {
+    fn from(error: SyncError) -> AppError {
+        match error {
+            SyncError::Gone(gone) => gone.into(),
+            SyncError::Failed(error) => error,
         }
     }
 }
@@ -42,34 +67,32 @@ impl fmt::Display for SyncError {
 /// file isn't changed.
 pub fn sync(target: &Target) -> Result<Synced, SyncError> {
     let Target { root, file } = target;
-    if let Err(e) = fs::metadata(root) {
-        return Err(if is_missing(&e) {
-            SyncError::RootMissing(root.clone())
-        } else {
-            failed(root, e)
-        });
-    }
-    let repo = snapshot(root).map_err(SyncError::Failed)?;
+    match fs::metadata(root) {
+        Err(e) if is_missing(&e) => return Err(Gone::Root(root.clone()).into()),
+        metadata => metadata
+            .with_context(|| format!("couldn't check the repo folder {}", root.display()))
+            .code("vscode_worktrees::sync::root_unreadable")?,
+    };
+    let repo = snapshot(root)?;
     let folder = Place::new(root, file.parent().unwrap_or(root));
 
     // Other programs can save this file too, so read it as late as possible.
-    let text = fs::read_to_string(file).map_err(|e| {
-        if is_missing(&e) {
-            SyncError::FileMissing(file.clone())
-        } else {
-            failed(file, e)
-        }
-    })?;
-    let synced =
-        sync_folders(&text, &folder, &repo, &checkout_state).map_err(|e| failed(file, e))?;
+    let text = match fs::read_to_string(file) {
+        Err(e) if is_missing(&e) => return Err(Gone::File(file.clone()).into()),
+        text => text
+            .with_context(|| format!("couldn't read {}", file.display()))
+            .code("vscode_worktrees::workspace::unreadable")?,
+    };
+    let synced = sync_folders(&text, file, &folder, &repo, &checkout_state)?;
     if synced.changed() {
-        replace(file, synced.text.as_bytes()).map_err(|e| failed(file, e))?;
+        replace(file, synced.text.as_bytes())
+            .with_context(|| format!("couldn't write {}", file.display()))
+            .code("vscode_worktrees::workspace::write")?;
+        debug!(file = %file.display(), "wrote workspace file");
+    } else {
+        debug!(file = %file.display(), "workspace file unchanged");
     }
     Ok(synced)
-}
-
-fn failed(path: &Path, error: impl fmt::Display) -> SyncError {
-    SyncError::Failed(format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -78,6 +101,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
+    use crate::error::value;
     use crate::test_support::{TestRepo, git};
 
     const EMPTY: &str = "{\n\t\"folders\": [],\n\t\"settings\": {}\n}\n";
@@ -166,7 +190,7 @@ mod tests {
         fs::remove_file(&target.file).unwrap();
         assert_eq!(
             sync(&target),
-            Err(SyncError::FileMissing(target.file.clone()))
+            Err(SyncError::Gone(Gone::File(target.file.clone())))
         );
         let no_root = Target {
             root: repo.base.join("missing"),
@@ -174,7 +198,30 @@ mod tests {
         };
         assert_eq!(
             sync(&no_root),
-            Err(SyncError::RootMissing(no_root.root.clone()))
+            Err(SyncError::Gone(Gone::Root(no_root.root.clone())))
         );
+    }
+
+    #[test]
+    fn converting_a_sync_error_keeps_its_details() {
+        let file = value(&SyncError::Gone(Gone::File("f".into())).into());
+        assert_eq!(file["code"], "vscode_worktrees::workspace::deleted");
+        assert!(file["help"].is_string(), "{file}");
+        let root = value(&SyncError::Gone(Gone::Root("r".into())).into());
+        assert_eq!(root["code"], "vscode_worktrees::sync::root_deleted");
+
+        let error = AppError::new("inner").context("m").code("a::b").note("n");
+        assert_eq!(AppError::from(SyncError::Failed(error.clone())), error);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_left_alone() {
+        let repo = TestRepo::new();
+        let target = target(&repo, repo.root.join("a.code-workspace"));
+        fs::write(&target.file, b"\xff").unwrap();
+        let error = value(&sync(&target).unwrap_err().into());
+        assert_eq!(error["code"], "vscode_worktrees::workspace::unreadable");
+        assert!(!error["causes"].as_array().unwrap().is_empty(), "{error}");
+        assert_eq!(fs::read(&target.file).unwrap(), b"\xff");
     }
 }

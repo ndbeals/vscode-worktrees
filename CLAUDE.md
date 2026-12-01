@@ -9,13 +9,22 @@ truth: update it when conventions change or emerge, and prefer it over private m
 repo it's run in, then syncs the repo's git worktrees into the file's `folders`, so they all show in
 the Explorer. It does this once (`vscode-worktrees`) or every 30 seconds (`vscode-worktrees watch`).
 
+Flags, before or after `watch`: `-w` names a new file, `--json` is for programs that call `vscode-worktrees`,
+`-v`/`-vv` and `--log-format` control logs, `-q` hides normal output, and `--color`/`--no-color`
+override the automatic choice.
+
 ## How it works
 
 | File | Does |
 |---|---|
-| `src/main.rs` | command line and exit code |
+| `src/main.rs` | setup order, the final error and exit code |
+| `src/cli.rs` | command line, and bad arguments |
 | `src/app.rs` | connects the modules |
-| `src/output.rs` | messages, and printing them |
+| `src/error.rs` | `AppError`, and the traits that add to errors |
+| `src/report.rs` | turning errors into reports, and `ParseError` |
+| `src/output.rs` | events, output settings, and printing |
+| `src/logging.rs` | log filter, format and setup |
+| `src/panics.rs` | showing panics as reports |
 | `src/paths.rs` | `Place`: comparing and writing paths |
 | `src/repo.rs` | everything that uses `gix` |
 | `src/folders.rs` | edits to the workspace file's text |
@@ -32,7 +41,7 @@ the Explorer. It does this once (`vscode-worktrees`) or every 30 seconds (`vscod
 - Git, read through `gix` and never the CLI, decides what's a worktree. Never scan directories to
   find them: deleted worktrees can leave folders behind. Don't use `gix`'s `is_prunable()`, because
   it treats a failed read as gone. Failed reads never remove entries.
-- It must run from the top of a checkout. It uses the workspace file VS Code has open for that
+- Syncing must run from the top of a checkout. It uses the workspace file VS Code has open for that
   folder, then the only one there, or creates one. If it can't tell which to use, it stops with an
   error. Linked worktree roots have no special handling yet.
 - VS Code's window list comes from its `storage.json`, which can be out of date. It only counts if
@@ -42,7 +51,9 @@ the Explorer. It does this once (`vscode-worktrees`) or every 30 seconds (`vscod
   repos can share a workspace file. Entries directly under the main checkout's
   `.claude/worktrees/`, and worktrees git still lists as gone, are removed even without the marker.
   All other folders belong to the user.
-- It only edits the workspace file and, when creating one, the repo's shared `info/exclude`. It
+- Syncing only edits the workspace file and, when creating one, the repo's shared `info/exclude`.
+  `vscode-worktrees completion <shell>` works anywhere, and only writes a file (the shell's completion script)
+  with `--install`. Tests never use `--install`, because it writes to the real user folders. `vscode-worktrees`
   never changes `.gitignore`, and never creates, changes or removes worktrees.
 - The file is JSONC. Edit it through `jsonc-parser`'s CST so comments, formatting and settings
   survive; never parse and re-serialize it. A one-line entry is marked through its raw `path` value,
@@ -52,10 +63,37 @@ the Explorer. It does this once (`vscode-worktrees`) or every 30 seconds (`vscod
   such as Hidden are lost.
 - Compare paths with `Place`, which handles case, slashes and links. Never write canonical paths.
   (The one exception is in `worktree_place` in `src/repo.rs`, when no other path is right.)
+- stdout only has events, `--help`, `--version`, completion scripts and replies to completion
+  requests. Completion output, including what `--install` prints to stderr, is always plain text,
+  even with `--json`, and `-q` doesn't hide it. Write the replies without `anstream`, which removes
+  control characters that shells need. Reports (errors, warnings and panics) and logs
+  go to stderr. A problem that's reported isn't also logged.
+- JSON reports never contain colour codes, not even escaped ones or ones from a path. Check this on
+  the parsed JSON, because the raw JSON hides an escaped ESC.
+- Event names, their fields and error codes are an interface for programs that call `vscode-worktrees`. Adding
+  one is fine, but changing or removing one is a breaking change. Messages, help and log contents
+  can change at any time.
+- Print through `src/output.rs`, never with a print macro, which can panic if a stream is closed.
+- Logs are `tracing` events, not spans, with paths and other values in fields. Logging never
+  changes a decision.
 - Blocking work runs through `smol::unblock`. Only the watch loop and the code that starts each mode
   are async.
 - Tests never use real VS Code data or real workspace files. Running `vscode-worktrees` in a real repo changes
   its files, so try it in a temporary one.
+
+## Errors
+
+- Functions return `AppError` (`error::Result`), unless their caller needs to match on the error.
+  Every error and warning gets a `vscode_worktrees::<area>::<problem>` code. Only add help if the fix is known,
+  and don't repeat a cause in the message.
+- For I/O and other plain errors, use `.context()`, then `.code()`, `.suggestion()` or `.note()`.
+  For distinct or reusable errors, use an enum with `thiserror::Error` and `miette::Diagnostic`.
+  For one-offs, use `miette::diagnostic!`. Never use `miette!`, because its `Report` doesn't work
+  with `?` or `.context()` here.
+- Before adding context to an enum diagnostic, call `.diagnostic()`. Without it, the code compiles
+  but hides the enum's details.
+- Never use `#[diagnostic_source]`, because JSON reports leave out that diagnostic's details.
+- Convert every `gix` error with `git_error` in `src/repo.rs`, which keeps its causes.
 
 ## Toolchain
 
@@ -75,6 +113,7 @@ the Explorer. It does this once (`vscode-worktrees`) or every 30 seconds (`vscod
 | `mise run …` | does |
 |---|---|
 | `build` / `check` | build / type-check |
+| `release` | build with the release profile (slower to build) |
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |

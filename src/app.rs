@@ -2,11 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+use tracing::debug;
+
 use crate::choose::{Choice, Selection, choose};
 use crate::create::create;
+use crate::error::{AppResultExt, ContextExt, Result};
 use crate::folders::Synced;
 use crate::name::{generate, without_extension};
-use crate::output::{self, Line, Stop};
+use crate::output::{self, Event, Line, Reason};
 use crate::paths::Place;
 use crate::repo::check_root;
 use crate::sync::{Target, sync};
@@ -19,49 +22,41 @@ pub fn prepare(
     flag: Option<&str>,
     vscode: &VsCode,
     print: &mut dyn FnMut(Line),
-) -> Result<Target, Stop> {
+) -> Result<Target> {
     check_root(root)?;
     let Selection {
         choice,
         folder_open,
-    } = choose(root, vscode, &mut |text| print(Line::Warning(text)))?;
+    } = choose(root, vscode, &mut |error| print(Line::Warning(error)))?;
 
+    let mut using = |file: PathBuf, reason| {
+        print(Line::Event(Event::Using {
+            name: display_name(root, &file),
+            file: file.clone(),
+            reason,
+        }));
+        report_ignored_flag(&file, flag, print);
+        file
+    };
     let (file, needs_opening) = match choice {
-        Choice::Open(file) => {
-            let name = display_name(root, &file);
-            print(Line::Info(format!("using   {name} (open in VS Code)")));
-            report_ignored_flag(&file, flag, print);
-            (file, false)
-        }
-        Choice::Only(file) => {
-            let name = display_name(root, &file);
-            print(Line::Info(format!(
-                "using   {name} (the only workspace file here)"
-            )));
-            report_ignored_flag(&file, flag, print);
-            (file, true)
-        }
+        Choice::Open(file) => (using(file, Reason::Open), false),
+        Choice::Only(file) => (using(file, Reason::Only), true),
         Choice::Create => {
-            let mut warn = |text| print(Line::Warning(text));
+            let mut warn = |error| print(Line::Warning(error));
             let name = generate(root, flag, &mut warn)?;
             let file = create(root, &name, &mut warn)?;
-            let name = display_name(root, &file);
-            print(Line::Info(format!(
-                "created {name} (none found here or open in VS Code)"
-            )));
+            print(Line::Event(Event::Created {
+                name: display_name(root, &file),
+                file: file.clone(),
+            }));
             (file, true)
         }
     };
     if needs_opening {
-        let without = if folder_open {
-            " (this folder is open without it)"
-        } else {
-            ""
-        };
-        print(Line::Info(format!(
-            "open    {} in VS Code to see your worktrees{without}",
-            file.display()
-        )));
+        print(Line::Event(Event::Open {
+            file: file.clone(),
+            folder_open,
+        }));
     }
     Ok(Target {
         root: root.to_owned(),
@@ -101,72 +96,70 @@ fn report_ignored_flag(file: &Path, flag: Option<&str>, print: &mut dyn FnMut(Li
         name == flag
     };
     if !same {
-        let text = "ignored -w, because it only names new files";
-        print(Line::Info(text.to_owned()));
+        print(Line::Event(Event::FlagIgnored));
     }
 }
 
 /// Prints what a sync changed, but not its warnings.
 pub fn report(synced: &Synced, print: &mut dyn FnMut(Line)) {
-    for (label, paths) in [
-        ("added  ", &synced.added),
-        ("marked ", &synced.marked),
-        ("removed", &synced.removed),
-    ] {
-        for path in paths {
-            print(Line::Info(format!("{label} {path}")));
-        }
-    }
+    let added = synced.added.iter().cloned();
+    let marked = synced.marked.iter().cloned();
+    let removed = synced.removed.iter().cloned();
+    added
+        .map(|path| Event::Added { path })
+        .chain(marked.map(|path| Event::Marked { path }))
+        .chain(removed.map(|path| Event::Removed { path }))
+        .for_each(|event| print(Line::Event(event)));
+}
+
+fn log_start(root: &Path, mode: &str) {
+    let version = env!("CARGO_PKG_VERSION");
+    debug!(root = %root.display(), version, mode, "starting");
 }
 
 /// Syncs once. `flag` is the `-w` value.
-pub async fn run_once(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<(), Stop> {
+pub async fn run_once(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<()> {
+    log_start(&root, "once");
     let target = prepare_and_print(root, flag, vscode).await?;
-    let name = file_name(&target.file);
-    let synced = smol::unblock(move || sync(&target))
-        .await
-        .map_err(|e| Stop::Error(e.to_string()))?;
+    let file = target.file.clone();
+    let synced = smol::unblock(move || sync(&target)).await?;
 
-    let mut print = |line| output::print(&line);
+    let mut print = output::print;
     for warning in &synced.warnings {
         print(Line::Warning(warning.clone()));
     }
     report(&synced, &mut print);
-    if !synced.changed() {
-        print(Line::Info(format!("{name} is already up to date")));
+    let changed = synced.changed();
+    if !changed {
+        let name = file_name(&file);
+        print(Line::Event(Event::UpToDate { name, file }));
     }
+    print(Line::Event(Event::Done { changed }));
     Ok(())
 }
 
 /// Runs `prepare` on the blocking thread pool.
-async fn prepare_and_print(
-    root: PathBuf,
-    flag: Option<String>,
-    vscode: VsCode,
-) -> Result<Target, Stop> {
-    smol::unblock(move || {
-        prepare(&root, flag.as_deref(), &vscode, &mut |line| {
-            output::print(&line);
-        })
-    })
-    .await
+async fn prepare_and_print(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<Target> {
+    smol::unblock(move || prepare(&root, flag.as_deref(), &vscode, &mut output::print)).await
 }
 
 /// Keeps syncing until Ctrl+C. `flag` is the `-w` value.
-pub async fn run_watch(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<(), Stop> {
+pub async fn run_watch(root: PathBuf, flag: Option<String>, vscode: VsCode) -> Result<()> {
+    log_start(&root, "watch");
     // Set this up first, so that Ctrl+C never interrupts creating the file.
     let (send, stop) = smol::channel::bounded(1);
     ctrlc::set_handler(move || {
         // If this is full, it's already stopping.
         let _ = send.try_send(());
     })
-    .map_err(|e| format!("can't set up Ctrl+C: {e}"))?;
+    .context("can't set up Ctrl+C")
+    .code("vscode_worktrees::cli::ctrl_c")?;
 
     let target = prepare_and_print(root, flag, vscode).await?;
     let sync = move || sync(&target);
-    watch(sync, stop, TIMING, &mut |line| output::print(&line))
-        .await
-        .map_err(|e| Stop::Error(e.to_string()))
+    watch(sync, stop, TIMING, &mut output::print).await?;
+    output::print(Line::Event(Event::Stopped));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -184,34 +177,34 @@ mod tests {
         (target, lines)
     }
 
-    fn info(text: String) -> Line {
-        Line::Info(text)
+    fn using(name: String, file: &Path, reason: Reason) -> Line {
+        let file = file.to_owned();
+        Line::Event(Event::Using { name, file, reason })
     }
 
     #[test]
     fn says_which_file_it_chose_and_what_to_open() {
         let repo = TestRepo::new();
         let file = repo.root.join("main.code-workspace");
-        let open = format!(
-            "open    {} in VS Code to see your worktrees",
-            file.display()
-        );
+        let name = || "main.code-workspace".to_owned();
+        let open = |folder_open| {
+            let file = file.clone();
+            Line::Event(Event::Open { file, folder_open })
+        };
 
         let (target, lines) = prepared(&repo, None, &[]);
         assert_eq!(target.file, file);
-        let created = "created main.code-workspace (none found here or open in VS Code)";
-        assert_eq!(lines, [info(created.into()), info(open.clone())]);
+        let created = Event::Created {
+            name: name(),
+            file: file.clone(),
+        };
+        assert_eq!(lines, [Line::Event(created), open(false)]);
 
-        let using = "using   main.code-workspace (the only workspace file here)";
         let (_, lines) = prepared(&repo, None, &[Window::Folder(repo.root.clone())]);
-        let without = format!("{open} (this folder is open without it)");
-        assert_eq!(lines, [info(using.into()), info(without)]);
+        assert_eq!(lines, [using(name(), &file, Reason::Only), open(true)]);
 
-        let (_, lines) = prepared(&repo, None, &[Window::Workspace(file)]);
-        assert_eq!(
-            lines,
-            [info("using   main.code-workspace (open in VS Code)".into())]
-        );
+        let (_, lines) = prepared(&repo, None, &[Window::Workspace(file.clone())]);
+        assert_eq!(lines, [using(name(), &file, Reason::Open)]);
     }
 
     #[test]
@@ -220,13 +213,8 @@ mod tests {
         let file = repo.base.join("all.code-workspace");
         fs::write(&file, r#"{"folders": [{"path": "main"}]}"#).unwrap();
         let (_, lines) = prepared(&repo, None, &[Window::Workspace(file.clone())]);
-        assert_eq!(
-            lines,
-            [info(format!(
-                "using   {} (open in VS Code)",
-                file.display()
-            ))]
-        );
+        let name = file.display().to_string();
+        assert_eq!(lines, [using(name, &file, Reason::Open)]);
     }
 
     #[test]
@@ -234,7 +222,6 @@ mod tests {
         let repo = TestRepo::new();
         let (target, _) = prepared(&repo, Some("mine"), &[]);
         assert_eq!(target.file, repo.root.join("mine.code-workspace"));
-        let ignored = "ignored -w, because it only names new files".to_owned();
         for (flag, expected) in [
             ("mine", false),
             ("mine.code-workspace", false),
@@ -242,7 +229,8 @@ mod tests {
             ("a/b", true),
         ] {
             let (_, lines) = prepared(&repo, Some(flag), &[]);
-            assert_eq!(lines.contains(&info(ignored.clone())), expected, "{flag}");
+            let ignored = lines.contains(&Line::Event(Event::FlagIgnored));
+            assert_eq!(ignored, expected, "{flag}");
         }
     }
 }

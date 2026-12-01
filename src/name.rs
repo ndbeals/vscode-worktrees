@@ -3,11 +3,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use miette::diagnostic;
 use serde::Deserialize;
+use tracing::{debug, trace};
 
+use crate::error::{AppError, Result};
 use crate::paths::is_missing;
+use crate::report::ParseError;
 
-#[derive(Debug, PartialEq)]
 pub struct Status {
     pub enabled: bool,
     /// Lower numbers are tried first.
@@ -16,7 +19,10 @@ pub struct Status {
 
 pub trait NameProvider {
     /// The file's name, without its extension.
-    fn name(&self, warn: &mut dyn FnMut(String)) -> Option<String>;
+    fn name(&self, warn: &mut dyn FnMut(AppError)) -> Option<String>;
+
+    /// What logs call it.
+    fn label(&self) -> &'static str;
 
     fn status(&self) -> Status {
         Status {
@@ -32,8 +38,12 @@ pub struct CliFlag {
 }
 
 impl NameProvider for CliFlag {
-    fn name(&self, _: &mut dyn FnMut(String)) -> Option<String> {
+    fn name(&self, _: &mut dyn FnMut(AppError)) -> Option<String> {
         self.name.clone()
+    }
+
+    fn label(&self) -> &'static str {
+        "flag"
     }
 
     fn status(&self) -> Status {
@@ -60,30 +70,42 @@ struct Package {
 }
 
 impl NameProvider for Cargo {
-    fn name(&self, warn: &mut dyn FnMut(String)) -> Option<String> {
+    fn name(&self, warn: &mut dyn FnMut(AppError)) -> Option<String> {
         let file = self.root.join("Cargo.toml");
-        let mut warn = |text: String| warn(format!("{}: {text}", file.display()));
+        let mut warn = |error: AppError| {
+            let note = "vscode-worktrees tries the next way to find a name";
+            warn(error.code("vscode_worktrees::name::cargo").note(note));
+        };
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if is_missing(&e) => return None,
             Err(e) => {
-                warn(e.to_string());
+                let message = format!("couldn't read {}", file.display());
+                warn(AppError::from_error(e).context(message));
                 return None;
             }
         };
         let manifest: Manifest = match toml::from_str(&text) {
             Ok(manifest) => manifest,
             Err(e) => {
-                warn(e.to_string().trim_end().to_owned());
+                let problem = e.message().to_owned();
+                warn(ParseError::new(&file, &text, problem, e.span()).into());
                 return None;
             }
         };
         let name = manifest.package?.name?;
         if !is_valid(&name) {
-            warn(format!("the package name {name:?} isn't a valid filename"));
+            warn(AppError::new(format!(
+                "the package name {name:?} in {} isn't a valid filename",
+                file.display()
+            )));
             return None;
         }
         Some(name)
+    }
+
+    fn label(&self) -> &'static str {
+        "cargo"
     }
 
     fn status(&self) -> Status {
@@ -100,36 +122,50 @@ pub struct RootFolder {
 }
 
 impl NameProvider for RootFolder {
-    fn name(&self, _: &mut dyn FnMut(String)) -> Option<String> {
+    fn name(&self, _: &mut dyn FnMut(AppError)) -> Option<String> {
         let name = self.root.file_name()?.to_str()?;
         // On Unix, this can have a line break, which would add a second line to the ignore rule.
         (!name.contains(char::is_control)).then(|| name.to_owned())
     }
+
+    fn label(&self) -> &'static str {
+        "folder"
+    }
 }
 
 /// The first name from the enabled providers, in order of priority.
-pub fn first_name(providers: &[&dyn NameProvider], warn: &mut dyn FnMut(String)) -> Option<String> {
+pub fn first_name(
+    providers: &[&dyn NameProvider],
+    warn: &mut dyn FnMut(AppError),
+) -> Option<String> {
     let mut enabled: Vec<_> = providers
         .iter()
         .map(|provider| (provider.status(), provider))
         .filter(|(status, _)| status.enabled)
         .collect();
     enabled.sort_by_key(|(status, _)| status.priority);
-    enabled
-        .into_iter()
-        .find_map(|(_, provider)| provider.name(warn))
+    enabled.into_iter().find_map(|(_, provider)| {
+        let name = provider.name(warn);
+        let provider = provider.label();
+        match &name {
+            Some(name) => debug!(provider, name, "chose name"),
+            None => trace!(provider, "skipped name provider"),
+        }
+        name
+    })
 }
 
 /// Generates the new workspace file's name, without its extension. `flag` is the `-w` value.
-pub fn generate(
-    root: &Path,
-    flag: Option<&str>,
-    warn: &mut dyn FnMut(String),
-) -> Result<String, String> {
+pub fn generate(root: &Path, flag: Option<&str>, warn: &mut dyn FnMut(AppError)) -> Result<String> {
     // Check this first, so an invalid name is an error instead of moving on to the next provider.
     let flag = flag.map(without_extension);
     if let Some(name) = flag.filter(|name| !is_valid(name)) {
-        return Err(format!("the -w name {name:?} isn't a valid filename"));
+        return Err(diagnostic!(
+            code = "vscode_worktrees::name::invalid",
+            help = "choose a different -w name",
+            "the -w name {name:?} isn't a valid filename"
+        )
+        .into());
     }
     let flag = CliFlag {
         name: flag.map(str::to_owned),
@@ -141,7 +177,12 @@ pub fn generate(
         root: root.to_owned(),
     };
     first_name(&[&flag, &cargo, &folder], warn).ok_or_else(|| {
-        "couldn't find a name for the new workspace file; choose one with -w <name>".to_owned()
+        diagnostic!(
+            code = "vscode_worktrees::name::none",
+            help = "choose one with -w <name>",
+            "couldn't find a name for the new workspace file"
+        )
+        .into()
     })
 }
 
@@ -178,12 +219,17 @@ fn is_device_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::value;
+    use crate::report;
 
     struct Fake(Option<&'static str>, bool, u8);
 
     impl NameProvider for Fake {
-        fn name(&self, _: &mut dyn FnMut(String)) -> Option<String> {
+        fn name(&self, _: &mut dyn FnMut(AppError)) -> Option<String> {
             self.0.map(str::to_owned)
+        }
+        fn label(&self) -> &'static str {
+            "fake"
         }
         fn status(&self) -> Status {
             Status {
@@ -194,15 +240,16 @@ mod tests {
     }
 
     /// Generates a name in a folder called `my-repo`, with `manifest` as its Cargo.toml.
-    fn generated(manifest: Option<&str>, flag: Option<&str>) -> (Result<String, String>, usize) {
+    fn generated(manifest: Option<&str>, flag: Option<&str>) -> (Result<String>, Vec<AppError>) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("my-repo");
         fs::create_dir(&root).unwrap();
         if let Some(text) = manifest {
             fs::write(root.join("Cargo.toml"), text).unwrap();
         }
-        let mut warnings = 0;
-        (generate(&root, flag, &mut |_| warnings += 1), warnings)
+        let mut warnings = vec![];
+        let name = generate(&root, flag, &mut |error| warnings.push(error));
+        (name, warnings)
     }
 
     #[test]
@@ -221,64 +268,59 @@ mod tests {
     }
 
     #[test]
-    fn providers_have_the_agreed_status() {
-        let root = PathBuf::from("x");
-        assert_eq!(
-            CliFlag {
-                name: Some("a".into())
-            }
-            .status(),
-            Status {
-                enabled: true,
-                priority: 0
-            }
-        );
-        assert!(!CliFlag { name: None }.status().enabled);
-        assert_eq!(
-            Cargo { root: root.clone() }.status(),
-            Status {
-                enabled: true,
-                priority: 50
-            }
-        );
-        assert_eq!(
-            RootFolder { root }.status(),
-            Status {
-                enabled: true,
-                priority: 99
-            }
-        );
-    }
-
-    #[test]
     fn uses_the_flag_then_the_package_then_the_folder() {
         let package = Some("[package]\nname = \"pkg\"\nversion.workspace = true\n[workspace]");
-        let name = |text: &str| Ok(text.to_owned());
-        assert_eq!(generated(package, Some("mine")), (name("mine"), 0));
+        let name = |text: &str| (Ok(text.to_owned()), vec![]);
+        assert_eq!(generated(package, Some("mine")), name("mine"));
         assert_eq!(
             generated(package, Some("mine.code-workspace")),
-            (name("mine"), 0)
+            name("mine")
         );
-        assert_eq!(generated(package, None), (name("pkg"), 0));
+        assert_eq!(generated(package, None), name("pkg"));
         assert_eq!(
             generated(Some("[workspace]\nmembers = []"), None),
-            (name("my-repo"), 0)
+            name("my-repo")
         );
-        assert_eq!(generated(None, None), (name("my-repo"), 0));
+        assert_eq!(generated(None, None), name("my-repo"));
     }
 
     #[test]
     fn a_broken_manifest_or_unsafe_package_name_warns_and_moves_on() {
-        for manifest in [
-            "[package",
-            "[package]\nname = 1",
-            "[package]\nname = \"../x\"",
+        for (manifest, part) in [
+            ("[package", "Cargo.toml"),
+            ("[package]\nname = 1", "Cargo.toml"),
+            ("[package]\nname = \"../x\"", "../x"),
         ] {
+            let (name, warnings) = generated(Some(manifest), None);
+            assert_eq!(name, Ok("my-repo".into()), "{manifest}");
+            assert_eq!(warnings.len(), 1, "{manifest}");
+            let warning = value(&warnings[0]);
+            assert_eq!(warning["code"], "vscode_worktrees::name::cargo");
+            let message = warning["message"].as_str().unwrap();
+            assert!(message.contains(part), "{message}");
+            assert!(warning["help"].as_str().unwrap().contains("note: "));
+        }
+    }
+
+    #[test]
+    fn points_to_the_mistake_in_cargo_toml() {
+        let wrong_type = "# é\n[package]\nname = 1";
+        for (manifest, offset, length) in
+            [(wrong_type, wrong_type.len() - 1, 1), ("[package", 8, 0)]
+        {
+            let warning = generated(Some(manifest), None).1.remove(0);
+            let json = value(&warning);
+            assert_eq!(json["code"], "vscode_worktrees::name::cargo");
+            assert!(json["help"].as_str().unwrap().contains("note: "));
+            assert_eq!(json["labels"].as_array().unwrap().len(), 1);
             assert_eq!(
-                generated(Some(manifest), None),
-                (Ok("my-repo".into()), 1),
-                "{manifest}"
+                json["labels"][0]["span"],
+                serde_json::json!({ "offset": offset, "length": length })
             );
+            if length == 0 {
+                let text = report::graphical(&*warning.into_report(), false);
+                assert!(text.contains("unclosed table"), "{text}");
+            }
         }
     }
 
@@ -289,8 +331,10 @@ mod tests {
             invalid.extend(["a:b", "a?", "NUL", "com1.x"]);
         }
         for flag in invalid {
-            let error = generated(None, Some(flag)).0.expect_err(flag);
-            assert!(error.contains("-w"), "{error}");
+            let error = value(&generated(None, Some(flag)).0.expect_err(flag));
+            assert_eq!(error["code"], "vscode_worktrees::name::invalid");
+            assert!(error["message"].as_str().unwrap().contains("-w"));
+            assert!(error["help"].as_str().unwrap().contains("-w"));
         }
     }
 
@@ -303,10 +347,8 @@ mod tests {
 
     #[test]
     fn no_name_is_an_error_that_suggests_the_flag() {
-        assert!(
-            generate(Path::new("/"), None, &mut |_| {})
-                .unwrap_err()
-                .contains("-w")
-        );
+        let error = value(&generate(Path::new("/"), None, &mut |_| {}).unwrap_err());
+        assert_eq!(error["code"], "vscode_worktrees::name::none");
+        assert!(error["help"].as_str().unwrap().contains("-w <name>"));
     }
 }

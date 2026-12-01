@@ -6,9 +6,13 @@ use std::path::Path;
 
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::{CstArray, CstInputValue, CstNode, CstObject, CstRootNode};
+use miette::diagnostic;
+use tracing::{debug, trace};
 
+use crate::error::{AppError, AppResultExt, DiagnosticExt, Result};
 use crate::paths::Place;
 use crate::repo::{Snapshot, State};
+use crate::report::ParseError;
 
 /// Marks an entry that `vscode-worktrees` can remove once its worktree is gone. Only `true` counts.
 const MARKER: &str = "vscode-worktrees-managed";
@@ -21,7 +25,7 @@ pub struct Synced {
     pub added: Vec<String>,
     pub marked: Vec<String>,
     pub removed: Vec<String>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<AppError>,
 }
 
 impl Synced {
@@ -35,16 +39,17 @@ impl Synced {
 /// entries whose worktree is gone. Everything else in the file, comments and formatting included,
 /// stays as it is.
 ///
-/// `folder` is the workspace file's folder. A `true` marker doesn't say which repo its entry
-/// belongs to, so `other_repo` checks for another repo's live worktree before a marked entry is
-/// removed.
+/// `file` is the workspace file's full path, for errors, and `folder` is its folder. A `true`
+/// marker doesn't say which repo its entry belongs to, so `other_repo` checks for another repo's
+/// live worktree before a marked entry is removed.
 pub fn sync_folders(
     text: &str,
+    file: &Path,
     folder: &Place,
     repo: &Snapshot,
     other_repo: &dyn Fn(&Place) -> State,
-) -> Result<Synced, String> {
-    let (bom, root, folders) = parse(text)?;
+) -> Result<Synced> {
+    let (bom, root, folders) = parse(text, file)?;
     let claude_worktrees = repo
         .main
         .as_ref()
@@ -55,14 +60,18 @@ pub fn sync_folders(
     for worktree in &repo.worktrees {
         if let State::Unknown(error) = &worktree.state {
             let path = worktree.place.path().display();
-            synced
-                .warnings
-                .push(format!("couldn't check the worktree {path}: {error}"));
+            synced.warnings.push(
+                error
+                    .clone()
+                    .context(format!("couldn't check the worktree {path}"))
+                    .code("vscode_worktrees::sync::worktree_unknown"),
+            );
         }
     }
 
     for entry in folders.elements() {
         let Some(path) = folder_path(&entry) else {
+            trace!(reason = "it has no local path", "kept entry");
             continue;
         };
         let place = Place::new(folder.path(), Path::new(&path));
@@ -75,17 +84,27 @@ pub fn sync_folders(
         if let Some(index) = matches(|state| *state == State::Live) {
             listed.push(&repo.worktrees[index].place);
             if mark(&entry) {
+                let reason = "it's a live worktree without a marker";
+                debug!(path, reason, "marked entry");
                 synced.marked.push(path);
+            } else {
+                trace!(path, reason = "it's a live worktree", "kept entry");
             }
             continue;
         }
         if matches(|state| matches!(state, State::Unknown(_))).is_some() {
+            let reason = "its worktree couldn't be checked";
+            trace!(path, reason, "kept entry");
             continue; // It already has a warning.
         }
         if let Some(error) = place.error() {
-            synced
-                .warnings
-                .push(format!("couldn't check the folder {path}: {error}"));
+            trace!(path, reason = "it couldn't be checked", "kept entry");
+            synced.warnings.push(
+                error
+                    .clone()
+                    .context(format!("couldn't check the folder {path}"))
+                    .code("vscode_worktrees::sync::folder_unknown"),
+            );
             continue;
         }
 
@@ -93,25 +112,34 @@ pub fn sync_folders(
             (Some(claude_worktrees), Some(parent)) => parent.same(claude_worktrees),
             _ => false,
         };
-        let remove = if matches(|state| *state == State::Gone).is_some() || in_claude_worktrees() {
-            true
+        // Why to remove it, or why to keep it.
+        let decision = if matches(|state| *state == State::Gone).is_some() {
+            Ok("git lists its worktree as gone")
+        } else if in_claude_worktrees() {
+            Ok("it's in .claude/worktrees, but isn't a live worktree")
         } else if is_marked(&entry) {
             match other_repo(&place) {
-                State::Gone => true,
-                State::Live => false,
+                State::Gone => Ok("it's marked, and its worktree is gone"),
+                State::Live => Err("it's another repo's live worktree"),
                 State::Unknown(error) => {
-                    synced.warnings.push(format!(
-                        "couldn't check whether {path} is another repo's worktree: {error}"
-                    ));
-                    false
+                    let message =
+                        format!("couldn't check whether {path} is another repo's worktree");
+                    synced
+                        .warnings
+                        .push(error.context(message).code("vscode_worktrees::sync::owner_unknown"));
+                    Err("it could be another repo's worktree")
                 }
             }
         } else {
-            false
+            Err("it belongs to the user")
         };
-        if remove {
-            entry.remove();
-            synced.removed.push(path);
+        match decision {
+            Ok(reason) => {
+                debug!(path, reason, "removed entry");
+                entry.remove();
+                synced.removed.push(path);
+            }
+            Err(reason) => trace!(path, reason, "kept entry"),
         }
     }
 
@@ -123,15 +151,19 @@ pub fn sync_folders(
         listed.push(&worktree.place);
         let Some(path) = worktree.place.entry_path(folder) else {
             let path = worktree.place.path().display();
-            synced.warnings.push(format!(
+            let warning = diagnostic!(
+                code = "vscode_worktrees::sync::not_utf8",
                 "can't add the worktree {path}: its path isn't valid UTF-8"
-            ));
+            );
+            synced.warnings.push(warning.into());
             continue;
         };
         folders.append(CstInputValue::Object(vec![
             ("path".to_owned(), path.clone().into()),
             (MARKER.to_owned(), true.into()),
         ]));
+        let reason = "it's a live worktree that wasn't listed";
+        debug!(path, reason, "added entry");
         synced.added.push(path);
     }
 
@@ -139,24 +171,45 @@ pub fn sync_folders(
     Ok(synced)
 }
 
-/// Each `folders` entry's `path`, skipping entries without one.
-pub fn folder_paths(text: &str) -> Result<Vec<String>, String> {
-    let (_, _root, folders) = parse(text)?;
+/// Each `folders` entry's `path`, skipping entries without one. `file` is the workspace file's
+/// full path, for errors.
+pub fn folder_paths(text: &str, file: &Path) -> Result<Vec<String>> {
+    let (_, _root, folders) = parse(text, file)?;
     Ok(folders.elements().iter().filter_map(folder_path).collect())
 }
 
 /// Returns the byte order mark, if there is one, the parsed file and its `folders`.
-/// `jsonc-parser` rejects a byte order mark, so it's kept separately.
-fn parse(text: &str) -> Result<(&'static str, CstRootNode, CstArray), String> {
+/// `jsonc-parser` rejects a byte order mark, so it's kept separately, and positions in errors
+/// start after it.
+fn parse(text: &str, file: &Path) -> Result<(&'static str, CstRootNode, CstArray)> {
     let (bom, text) = match text.strip_prefix(BOM) {
         Some(rest) => (BOM, rest),
         None => ("", text),
     };
-    let root = CstRootNode::parse(text, &ParseOptions::default()).map_err(|e| e.to_string())?;
+    let root = CstRootNode::parse(text, &ParseOptions::default())
+        .map_err(|e| {
+            let range = e.range();
+            ParseError::new(
+                file,
+                text,
+                e.kind().to_string(),
+                Some(range.start..range.end),
+            )
+        })
+        .diagnostic()
+        .code("vscode_worktrees::workspace::invalid")
+        .suggestion("fix the mistake that's highlighted")?;
     let folders = root
         .object_value()
         .and_then(|object| object.array_value("folders"))
-        .ok_or("it has no `folders` list")?;
+        .ok_or_else(|| {
+            diagnostic!(
+                code = "vscode_worktrees::workspace::no_folders",
+                help = "add `\"folders\": []` to it",
+                "there's no `folders` list in {}",
+                file.display()
+            )
+        })?;
     Ok((bom, root, folders))
 }
 
@@ -199,11 +252,17 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::error::{AppError, value};
     use crate::repo::Worktree;
+    use crate::report;
     use crate::test_support::link_dir;
 
     const ONLY_ROOT: &str =
         "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \".\"\n\t\t}\n\t],\n\t\"settings\": {}\n}";
+
+    fn file() -> &'static Path {
+        Path::new("/repo/a.code-workspace")
+    }
 
     fn place(path: &str) -> Place {
         Place::new(Path::new("/repo"), Path::new(path))
@@ -224,12 +283,28 @@ mod tests {
     }
 
     fn sync_with(text: &str, worktrees: &[(&str, State)], other: State) -> Synced {
-        sync_folders(text, &place("."), &repo(worktrees), &|_| other.clone()).unwrap()
+        sync_folders(text, file(), &place("."), &repo(worktrees), &|_| {
+            other.clone()
+        })
+        .unwrap()
     }
 
     fn sync(text: &str, live: &[&str]) -> Synced {
         let live: Vec<_> = live.iter().map(|path| (*path, State::Live)).collect();
         sync_with(text, &live, State::Gone)
+    }
+
+    /// Checks that there's one warning, with `denied` only as its cause.
+    fn assert_denied(warnings: &[AppError], code: &str, path: &str) {
+        assert_eq!(warnings.len(), 1);
+        let warning = value(&warnings[0]);
+        assert_eq!(warning["code"], code);
+        assert_eq!(warning["causes"], serde_json::json!(["denied"]));
+        let message = warning["message"].as_str().unwrap();
+        assert!(
+            message.contains(path) && !message.contains("denied"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -335,9 +410,68 @@ mod tests {
     fn rejects_a_file_it_cannot_understand() {
         for text in ["", "{", "[]", "{}", r#"{"folders": {}}"#] {
             assert!(
-                sync_folders(text, &place("."), &repo(&[]), &|_| State::Gone).is_err(),
+                sync_folders(text, file(), &place("."), &repo(&[]), &|_| State::Gone).is_err(),
                 "accepted {text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn points_to_the_mistake() {
+        let plain = r#"{"folders": [}"#;
+        let non_ascii = format!("// é😀\n{plain}");
+        let with_bom = format!("{BOM}{non_ascii}");
+        for text in [plain, &non_ascii, &with_bom] {
+            let error = value(&folder_paths(text, file()).unwrap_err());
+            assert_eq!(error["code"], "vscode_worktrees::workspace::invalid");
+            assert_eq!(error["filename"], file().display().to_string());
+            let offset = text.trim_start_matches(BOM).rfind('}').unwrap();
+            assert_eq!(
+                error["labels"],
+                serde_json::json!([{
+                    "label": "Unexpected close brace",
+                    "span": { "offset": offset, "length": 1 }
+                }])
+            );
+        }
+    }
+
+    #[test]
+    fn a_mistake_at_the_end_still_has_a_label() {
+        let error = folder_paths("{", file()).unwrap_err();
+        assert_eq!(value(&error)["labels"].as_array().unwrap().len(), 1);
+        let text = report::graphical(&*error.into_report(), false);
+        assert!(text.contains("Unterminated object"), "{text}");
+    }
+
+    #[test]
+    fn an_unclosed_bracket_does_not_show_the_whole_file() {
+        for newline in ["\n", "\r\n"] {
+            let text = ["{", "\t\"folders\": [],", "\t\"a\": 1,", "\t\"b\": 2", ""].join(newline);
+            let error = folder_paths(&text, file()).unwrap_err();
+            assert_eq!(
+                value(&error)["labels"],
+                serde_json::json!([{
+                    "label": "Unterminated object",
+                    "span": { "offset": 0, "length": 1 }
+                }])
+            );
+            let shown = report::graphical(&*error.into_report(), false);
+            assert!(shown.contains("Unterminated object"), "{shown}");
+            assert!(!shown.contains("\"b\": 2"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_folders_says_so() {
+        for text in ["", "// only a comment", "[]", "{}", r#"{"folders": {}}"#] {
+            let error = value(&folder_paths(text, file()).unwrap_err());
+            assert_eq!(error["code"], "vscode_worktrees::workspace::no_folders", "{text}");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains(&file().display().to_string()), "{message}");
+            assert_eq!(error["labels"], serde_json::json!([]));
+            let help = error["help"].as_str().unwrap();
+            assert!(help.contains(r#""folders": []"#), "{help}");
         }
     }
 
@@ -393,7 +527,7 @@ mod tests {
             r#"{"folders": [{ "path": "../mine" }, { "path": "../old", "vscode-worktrees-managed": true }]}"#;
         let synced = sync(text, &[]);
         assert_eq!(synced.removed, ["../old"]);
-        assert_eq!(folder_paths(&synced.text).unwrap(), ["../mine"]);
+        assert_eq!(folder_paths(&synced.text, file()).unwrap(), ["../mine"]);
         // Added again by the user, so it has no marker.
         assert!(!sync(r#"{"folders": [{ "path": "../old" }]}"#, &[]).changed());
     }
@@ -403,9 +537,9 @@ mod tests {
         let text = r#"{"folders": [{ "path": "../b", "vscode-worktrees-managed": true }]}"#;
         let live = sync_with(text, &[], State::Live);
         assert!(!live.changed() && live.warnings.is_empty());
-        let unknown = sync_with(text, &[], State::Unknown("denied".into()));
+        let unknown = sync_with(text, &[], State::Unknown(AppError::new("denied")));
         assert!(!unknown.changed());
-        assert!(unknown.warnings[0].contains("../b") && unknown.warnings[0].contains("denied"));
+        assert_denied(&unknown.warnings, "vscode_worktrees::sync::owner_unknown", "../b");
     }
 
     #[test]
@@ -418,7 +552,7 @@ mod tests {
     #[test]
     fn an_unknown_worktree_is_left_alone_while_the_rest_syncs() {
         let worktrees = [
-            ("../u", State::Unknown("denied".into())),
+            ("../u", State::Unknown(AppError::new("denied"))),
             ("new", State::Live),
         ];
         for text in [
@@ -429,8 +563,8 @@ mod tests {
             let synced = sync_with(text, &worktrees, State::Gone);
             assert_eq!(synced.added, ["new"]);
             assert!(synced.marked.is_empty() && synced.removed.is_empty());
-            assert_eq!(synced.warnings.len(), 1);
-            assert!(synced.warnings[0].contains("denied"));
+            let path = place("../u").path().display().to_string();
+            assert_denied(&synced.warnings, "vscode_worktrees::sync::worktree_unknown", &path);
         }
     }
 
@@ -444,6 +578,11 @@ mod tests {
         assert_eq!(synced.added, ["new"]);
         assert!(synced.removed.is_empty());
         assert_eq!(synced.warnings.len(), 2);
+        for warning in &synced.warnings {
+            let warning = value(warning);
+            assert_eq!(warning["code"], "vscode_worktrees::sync::folder_unknown");
+            assert!(!warning["causes"].as_array().unwrap().is_empty());
+        }
     }
 
     #[test]
@@ -460,7 +599,7 @@ mod tests {
             }],
         };
         let text = r#"{"folders": [{ "path": "link" }]}"#;
-        let synced = sync_folders(text, &at("."), &repo, &|_| State::Gone).unwrap();
+        let synced = sync_folders(text, file(), &at("."), &repo, &|_| State::Gone).unwrap();
         assert_eq!(
             (synced.added.len(), synced.marked),
             (0, vec!["link".to_owned()])
@@ -474,7 +613,7 @@ mod tests {
         { "path": ".claude/worktrees/mine" }
     ]}"#;
         let repo = repo(&[("a", State::Live)]);
-        let synced = sync_folders(text, &place("/ws"), &repo, &|_| State::Gone).unwrap();
+        let synced = sync_folders(text, file(), &place("/ws"), &repo, &|_| State::Gone).unwrap();
         assert_eq!(synced.added, ["/repo/a"]);
         assert_eq!(synced.removed, ["../repo/.claude/worktrees/gone"]);
     }
@@ -487,7 +626,7 @@ mod tests {
             worktrees: vec![],
         };
         assert!(
-            !sync_folders(text, &place("."), &bare, &|_| State::Gone)
+            !sync_folders(text, file(), &place("."), &bare, &|_| State::Gone)
                 .unwrap()
                 .changed()
         );
@@ -498,7 +637,7 @@ mod tests {
         let text = format!("\u{feff}{ONLY_ROOT}");
         assert_eq!(sync(&text, &[]).text, text);
         assert!(sync(&text, &["a"]).text.starts_with("\u{feff}{"));
-        assert_eq!(folder_paths(&text).unwrap(), ["."]);
+        assert_eq!(folder_paths(&text, file()).unwrap(), ["."]);
     }
 
     #[cfg(target_os = "linux")]
@@ -513,8 +652,9 @@ mod tests {
                 state: State::Live,
             }],
         };
-        let synced = sync_folders(ONLY_ROOT, &place("."), &repo, &|_| State::Gone).unwrap();
+        let synced = sync_folders(ONLY_ROOT, file(), &place("."), &repo, &|_| State::Gone).unwrap();
         assert!(!synced.changed());
         assert_eq!(synced.warnings.len(), 1);
+        assert_eq!(value(&synced.warnings[0])["code"], "vscode_worktrees::sync::not_utf8");
     }
 }

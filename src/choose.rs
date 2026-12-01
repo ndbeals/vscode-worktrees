@@ -3,8 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tracing::debug;
+
+use crate::error::{AppError, AppResultExt, ContextExt, Result};
 use crate::folders::folder_paths;
-use crate::output::Stop;
 use crate::paths::{Place, is_missing};
 use crate::vscode::{VsCode, Window};
 
@@ -26,15 +28,16 @@ pub struct Selection {
 }
 
 /// Chooses the workspace file for `root`, or stops if it can't tell which one is right.
-pub fn choose(
-    root: &Path,
-    vscode: &VsCode,
-    warn: &mut dyn FnMut(String),
-) -> Result<Selection, Stop> {
-    let windows = vscode.windows().unwrap_or_else(|e| {
-        warn(format!("couldn't check VS Code's open windows: {e}"));
-        Vec::new()
-    });
+pub fn choose(root: &Path, vscode: &VsCode, warn: &mut dyn FnMut(AppError)) -> Result<Selection> {
+    let windows = vscode
+        .windows()
+        .context("couldn't check VS Code's open windows")
+        .code("vscode_worktrees::choose::windows_unknown")
+        .note("vscode-worktrees continues as if none were open")
+        .unwrap_or_else(|e| {
+            warn(e);
+            Vec::new()
+        });
     let root = Place::new(root, root);
     let mut folder_open = false;
     let mut open: Vec<Place> = Vec::new();
@@ -45,7 +48,14 @@ pub fn choose(
             Window::Folder(_) => check_folder(&place, &root),
             Window::Workspace(_) => check_workspace(&place, &root, vscode),
         };
-        match found {
+        let (matched, reason) = match &found {
+            Ok((Match::None, reason)) => ("none", *reason),
+            Ok((Match::Folder, reason)) => ("folder", *reason),
+            Ok((Match::File, reason)) => ("file", *reason),
+            Err(_) => ("unknown", "it couldn't be checked"),
+        };
+        debug!(path = %place.path().display(), matched, reason, "checked window");
+        match found.map(|(found, _)| found) {
             Ok(Match::None) => {}
             Ok(Match::Folder) => folder_open = true,
             Ok(Match::File) => {
@@ -53,10 +63,10 @@ pub fn choose(
                     open.push(place);
                 }
             }
-            Err(e) => warn(format!(
-                "ignored the VS Code window for {}: {e}",
+            Err(e) => warn(e.context(format!(
+                "ignored the VS Code window for {}",
                 place.path().display()
-            )),
+            ))),
         }
     }
 
@@ -65,16 +75,24 @@ pub fn choose(
         [file] => Choice::Open(file.path().to_owned()),
         several => {
             let files = several.iter().map(|file| file.path().display().to_string());
-            return Err(Stop::Error(format!(
-                "can't tell which workspace file to use\n  \
-                 open:  {}\n  \
-                 fix:   keep only one of these open in VS Code\n  \
-                 note:  if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
-                 outside it",
-                files.collect::<Vec<_>>().join(", ")
-            )));
+            let fix = "keep only one of these open in VS Code:";
+            return Err(cannot_choose(fix, files)
+                .code("vscode_worktrees::choose::several_open")
+                .note(
+                    "if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
+                     outside it",
+                ));
         }
     };
+    let (file, reason) = match &choice {
+        Choice::Open(file) => (Some(file), "it's open in VS Code"),
+        Choice::Only(file) => (
+            Some(file),
+            "none is open, and it's the only one in the root",
+        ),
+        Choice::Create => (None, "none is open or in the root, so it needs a new one"),
+    };
+    debug!(?file, reason, "chose workspace file");
     Ok(Selection {
         choice,
         folder_open,
@@ -90,74 +108,94 @@ enum Match {
     File,
 }
 
-fn check_folder(folder: &Place, root: &Place) -> Result<Match, String> {
-    if folder.same(root) {
-        return Ok(Match::Folder);
-    }
-    match folder.error().or(root.error()) {
-        Some(error) => Err(error.to_owned()),
-        None => Ok(Match::None),
-    }
+/// The same error for every set of files it can't choose between. `fix` comes before the files.
+fn cannot_choose(fix: &str, files: impl Iterator<Item = String>) -> AppError {
+    files.fold(
+        AppError::new("can't tell which workspace file to use").suggestion(fix),
+        AppError::suggestion,
+    )
 }
 
-fn check_workspace(file: &Place, root: &Place, vscode: &VsCode) -> Result<Match, String> {
+/// Fails if any of `places` couldn't be checked.
+fn check_all<'a>(places: impl IntoIterator<Item = &'a Place>) -> Result<()> {
+    for place in places {
+        if let Some(error) = place.error() {
+            return Err(error
+                .clone()
+                .context(format!("couldn't check {}", place.path().display()))
+                .code("vscode_worktrees::choose::window_ignored"));
+        }
+    }
+    Ok(())
+}
+
+/// Also returns the reason, for logs.
+fn check_folder(folder: &Place, root: &Place) -> Result<(Match, &'static str)> {
+    if folder.same(root) {
+        return Ok((Match::Folder, "it's the root"));
+    }
+    check_all([folder, root])?;
+    Ok((Match::None, "it's another folder"))
+}
+
+/// Also returns the reason, for logs.
+fn check_workspace(file: &Place, root: &Place, vscode: &VsCode) -> Result<(Match, &'static str)> {
     if file.is_missing() {
-        return Ok(Match::None);
+        return Ok((Match::None, "the file is missing"));
     }
-    if let Some(error) = file.error() {
-        return Err(error.to_owned());
-    }
+    check_all([file])?;
     let untitled = vscode.is_untitled(file.path());
     // A file in the root always matches, so this doesn't need to read it.
     if !untitled && file.parent().is_some_and(|folder| folder.same(root)) {
-        return Ok(Match::File);
+        return Ok((Match::File, "the file is in the root"));
     }
     Ok(match lists_root(file, root)? {
-        true if untitled => Match::Folder,
-        true => Match::File,
-        false => Match::None,
+        true if untitled => (Match::Folder, "it's untitled, and lists the root"),
+        true => (Match::File, "the file lists the root"),
+        false => (Match::None, "the file doesn't list the root"),
     })
 }
 
 /// Whether a workspace file lists the root as a folder.
-fn lists_root(file: &Place, root: &Place) -> Result<bool, String> {
-    let text = fs::read_to_string(file.path()).map_err(|e| e.to_string())?;
+fn lists_root(file: &Place, root: &Place) -> Result<bool> {
+    let text = fs::read_to_string(file.path())
+        .context("couldn't read the file")
+        .code("vscode_worktrees::choose::window_ignored")?;
     let base = file.path().parent().unwrap_or(file.path());
-    let folders: Vec<_> = folder_paths(&text)?
+    let folders: Vec<_> = folder_paths(&text, file.path())?
         .iter()
         .map(|path| Place::new(base, Path::new(path)))
         .collect();
     if folders.iter().any(|folder| folder.same(root)) {
         return Ok(true);
     }
-    match folders.iter().chain([root]).find_map(Place::error) {
-        Some(error) => Err(error.to_owned()),
-        None => Ok(false),
-    }
+    check_all(folders.iter().chain([root]))?;
+    Ok(false)
 }
 
 /// Chooses when no workspace file is open.
-fn choose_in_root(root: &Path) -> Result<Choice, Stop> {
+fn choose_in_root(root: &Path) -> Result<Choice> {
     let mut files = files_in_root(root)?;
+    debug!(root = %root.display(), ?files, "found workspace files");
     if files.len() > 1 {
         let names = files.iter().filter_map(|file| file.file_name());
-        let names: Vec<_> = names.map(|name| name.to_string_lossy()).collect();
-        return Err(Stop::Error(format!(
-            "can't tell which workspace file to use\n  \
-             found: {}\n  \
-             fix:   open the one you want in VS Code, or keep only one here",
-            names.join(", ")
-        )));
+        let names = names.map(|name| name.to_string_lossy().into_owned());
+        let fix = "open the one you want in VS Code, or keep only one of these here:";
+        return Err(cannot_choose(fix, names).code("vscode_worktrees::choose::several_found"));
     }
     Ok(files.pop().map_or(Choice::Create, Choice::Only))
 }
 
 /// The workspace files directly in the root, sorted by name.
-fn files_in_root(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let in_path = |path: &Path, e| format!("{}: {e}", path.display());
+fn files_in_root(root: &Path) -> Result<Vec<PathBuf>> {
+    let failed = |path: &Path, e| {
+        AppError::from_error(e)
+            .context(format!("couldn't read {}", path.display()))
+            .code("vscode_worktrees::choose::unreadable")
+    };
     let mut files = Vec::new();
-    for entry in fs::read_dir(root).map_err(|e| in_path(root, e))? {
-        let path = entry.map_err(|e| in_path(root, e))?.path();
+    for entry in fs::read_dir(root).map_err(|e| failed(root, e))? {
+        let path = entry.map_err(|e| failed(root, e))?.path();
         // As in VS Code, this is case-sensitive.
         if path.extension().is_none_or(|ext| ext != "code-workspace") {
             continue;
@@ -166,7 +204,7 @@ fn files_in_root(root: &Path) -> Result<Vec<PathBuf>, String> {
             Ok(metadata) if metadata.is_file() => files.push(path),
             Ok(_) => {}
             Err(e) if is_missing(&e) => {}
-            Err(e) => return Err(in_path(&path, e)),
+            Err(e) => return Err(failed(&path, e)),
         }
     }
     files.sort();
@@ -178,6 +216,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::error::value;
+    use crate::logging::capture;
     use crate::vscode::fake;
 
     struct Setup {
@@ -200,15 +240,25 @@ mod tests {
             fs::write(&file, format!(r#"{{"folders": [{{"path": "{folder}"}}]}}"#)).unwrap();
             file
         }
-        fn choose(&self, windows: &[Window]) -> (Result<Selection, Stop>, Vec<String>) {
+        fn choose(&self, windows: &[Window]) -> (Result<Selection>, Vec<AppError>) {
             let mut warnings = vec![];
             let vscode = fake(&self.tmp.path().join("data"), windows);
-            let result = choose(&self.root, &vscode, &mut |text| warnings.push(text));
+            let result = choose(&self.root, &vscode, &mut |error| warnings.push(error));
             (result, warnings)
+        }
+        /// Checks the error's code, and that its help has each of `parts`.
+        fn assert_cannot_choose(&self, windows: &[Window], code: &str, parts: &[String]) {
+            let error = value(&self.choose(windows).0.unwrap_err());
+            assert_eq!(error["message"], "can't tell which workspace file to use");
+            assert_eq!(error["code"], code);
+            let help = error["help"].as_str().unwrap();
+            for part in parts {
+                assert!(help.contains(part), "no {part}: {help}");
+            }
         }
     }
 
-    fn picked(choice: Choice, folder_open: bool) -> (Result<Selection, Stop>, Vec<String>) {
+    fn picked(choice: Choice, folder_open: bool) -> (Result<Selection>, Vec<AppError>) {
         (
             Ok(Selection {
                 choice,
@@ -238,11 +288,9 @@ mod tests {
         let s = Setup::new();
         s.file("root/b.code-workspace", ".");
         s.file("root/a.code-workspace", ".");
-        let expected = "can't tell which workspace file to use\n  \
-            found: a.code-workspace, b.code-workspace\n  \
-            fix:   open the one you want in VS Code, or keep only one here";
+        let files = ["a.code-workspace", "b.code-workspace"].map(str::to_owned);
         for windows in [vec![], vec![Window::Folder(s.root.clone())]] {
-            assert_eq!(s.choose(&windows).0, Err(Stop::Error(expected.into())));
+            s.assert_cannot_choose(&windows, "vscode_worktrees::choose::several_found", &files);
         }
     }
 
@@ -271,15 +319,15 @@ mod tests {
         let twice = [Window::Workspace(a.clone()), Window::Workspace(respelled)];
         assert_eq!(s.choose(&twice), picked(Choice::Open(a.clone()), false));
 
-        let expected = format!(
-            "can't tell which workspace file to use\n  open:  {}, {}\n  \
-            fix:   keep only one of these open in VS Code\n  \
-            note:  if that's already true, click into VS Code, then run vscode-worktrees from a terminal outside it",
-            a.display(),
-            b.display()
-        );
+        let parts = [
+            a.display().to_string(),
+            b.display().to_string(),
+            "\nnote: if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
+             outside it"
+                .to_owned(),
+        ];
         let both = [Window::Workspace(a), Window::Workspace(b)];
-        assert_eq!(s.choose(&both).0, Err(Stop::Error(expected)));
+        s.assert_cannot_choose(&both, "vscode_worktrees::choose::several_open", &parts);
     }
 
     #[test]
@@ -301,15 +349,28 @@ mod tests {
         let broken = s.file("away/broken.code-workspace", "x");
         fs::write(&broken, "{").unwrap();
         let uncheckable = s.file("away/uncheckable.code-workspace", "bad\\u0000path");
-        for file in [broken, uncheckable] {
+        for (file, code) in [
+            (broken, "vscode_worktrees::workspace::invalid"),
+            (uncheckable, "vscode_worktrees::choose::window_ignored"),
+        ] {
             let (result, warnings) = s.choose(&[Window::Workspace(file.clone())]);
             assert_eq!(result.unwrap().choice, Choice::Create);
             assert_eq!(warnings.len(), 1);
-            assert!(
-                warnings[0].contains(&file.display().to_string()),
-                "{warnings:?}"
-            );
+            let warning = value(&warnings[0]);
+            assert_eq!(warning["code"], code);
+            let message = warning["message"].as_str().unwrap();
+            assert!(message.contains(&file.display().to_string()), "{message}");
+            assert!(!warning["causes"].as_array().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn logs_why_each_window_matched() {
+        let s = Setup::new();
+        let windows = [Window::Folder(s.root.clone())];
+        let (_, logs) = capture(|| s.choose(&windows));
+        let line = logs.lines().find(|line| line.contains("checked window"));
+        assert!(line.unwrap().contains("reason="), "{logs}");
     }
 
     #[test]
@@ -330,7 +391,7 @@ mod tests {
         let vscode = fake(&s.tmp.path().join("data"), &[]);
         fs::write(s.tmp.path().join("data/code.lock"), "?").unwrap();
         let mut warnings = vec![];
-        let result = choose(&s.root, &vscode, &mut |text| warnings.push(text));
+        let result = choose(&s.root, &vscode, &mut |error| warnings.push(error));
         assert_eq!(
             result,
             Ok(Selection {
@@ -339,5 +400,9 @@ mod tests {
             })
         );
         assert_eq!(warnings.len(), 1);
+        let warning = value(&warnings[0]);
+        assert_eq!(warning["code"], "vscode_worktrees::choose::windows_unknown");
+        assert!(warning["help"].as_str().unwrap().starts_with("note: "));
+        assert!(!warning["causes"].as_array().unwrap().is_empty());
     }
 }

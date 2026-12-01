@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use tracing::debug;
 use url::Url;
 
+use crate::error::{AppError, ContextExt, Result};
 use crate::paths::{Place, is_missing};
 
 /// What an open window shows. Windows that show neither, and remote ones, are left out.
@@ -40,19 +42,22 @@ impl VsCode {
     }
 
     /// The open windows; none if VS Code isn't running. Fails if it can't tell.
-    pub fn windows(&self) -> Result<Vec<Window>, String> {
+    pub fn windows(&self) -> Result<Vec<Window>> {
         let Some(user_data) = &self.user_data else {
+            debug!(running = false, "checked VS Code");
             return Ok(Vec::new());
         };
-        if !self.is_running(&user_data.join("code.lock"))? {
+        let running = self.is_running(&user_data.join("code.lock"))?;
+        debug!(running, "checked VS Code");
+        if !running {
             return Ok(Vec::new());
         }
         let file = user_data.join("User/globalStorage/storage.json");
         fs::read(&file)
-            .map_err(|e| e.to_string())
-            .and_then(|json| serde_json::from_slice(&json).map_err(|e| e.to_string()))
+            .map_err(AppError::from_error)
+            .and_then(|json| serde_json::from_slice(&json).map_err(AppError::from_error))
             .and_then(|storage| saved_windows(&storage))
-            .map_err(|e| format!("{}: {e}", file.display()))
+            .with_context(|| format!("couldn't read {}", file.display()))
     }
 
     /// Whether `file` is an unsaved "Untitled" workspace. Like VS Code, this goes by its location.
@@ -72,37 +77,36 @@ impl VsCode {
     }
 
     /// `lock` holds the main process's ID. A crash can leave it behind, and the ID can be reused.
-    fn is_running(&self, lock: &Path) -> Result<bool, String> {
+    fn is_running(&self, lock: &Path) -> Result<bool> {
+        let message = || format!("couldn't read {}", lock.display());
         let text = match fs::read_to_string(lock) {
-            Ok(text) => text,
             Err(e) if is_missing(&e) => return Ok(false),
-            Err(e) => return Err(format!("{}: {e}", lock.display())),
+            text => text.with_context(message)?,
         };
-        let id = text
-            .trim()
-            .parse()
-            .map_err(|e| format!("{}: {e}", lock.display()))?;
+        let id = text.trim().parse::<u32>().with_context(message)?;
         Ok((self.is_vscode)(id))
     }
 }
 
-fn saved_windows(storage: &Value) -> Result<Vec<Window>, String> {
-    let storage = storage.as_object().ok_or("it isn't an object")?;
+fn saved_windows(storage: &Value) -> Result<Vec<Window>> {
+    let storage = storage
+        .as_object()
+        .ok_or_else(|| AppError::new("it isn't an object"))?;
     let state = match storage.get("windowsState") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Object(state)) => state,
-        Some(_) => return Err("`windowsState` isn't an object".to_owned()),
+        Some(_) => return Err(AppError::new("`windowsState` isn't an object")),
     };
     let opened = match state.get("openedWindows") {
         None | Some(Value::Null) => &[],
         Some(Value::Array(opened)) => opened.as_slice(),
-        Some(_) => return Err("`openedWindows` isn't a list".to_owned()),
+        Some(_) => return Err(AppError::new("`openedWindows` isn't a list")),
     };
     // With only one window open, `openedWindows` is empty.
     let last_active = match state.get("lastActiveWindow") {
         None | Some(Value::Null) => None,
         Some(window @ Value::Object(_)) => Some(window),
-        Some(_) => return Err("`lastActiveWindow` isn't an object".to_owned()),
+        Some(_) => return Err(AppError::new("`lastActiveWindow` isn't an object")),
     };
 
     let mut windows = Vec::new();
