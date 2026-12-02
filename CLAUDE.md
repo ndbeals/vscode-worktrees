@@ -99,7 +99,8 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
   file that another program has open, so `replace` keeps trying for up to a second. Symlinks and Unix
   permission bits are kept. Known limit: on Windows, a file's own access rules (ACL) and attributes
   such as Hidden are lost.
-- Compare paths with `Place`, which handles case, slashes and links. Never write canonical paths.
+- Compare paths with `Place`, which handles case, slashes and links, also for paths that are
+  gone: those are compared through the nearest folder above them that exists. Never write canonical paths.
   (The one exception is in `worktree_place` in `src/system/repo.rs`, when no other path is right.)
 - stdout only has events, `--help`, `--version`, the usage spec, completion scripts and replies to
   completion requests. `vscode-worktrees __usage_spec__` always prints KDL, even with `--json`.

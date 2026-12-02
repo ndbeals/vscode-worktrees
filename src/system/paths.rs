@@ -27,7 +27,9 @@ pub struct Place {
 enum Disk {
     /// Holds the canonical path, which is only for comparing. Never write it anywhere.
     Exists(PathBuf),
-    Missing,
+    /// Holds the canonical path of the nearest folder above it that exists, followed by the rest
+    /// of the path, so another spelling of that folder still matches. Only for comparing.
+    Missing(Option<PathBuf>),
     /// Shared, because the same place can be reported more than once.
     Failed(Arc<io::Error>),
 }
@@ -40,16 +42,13 @@ impl Place {
 
     fn at(path: &Path) -> Place {
         // This uses the path as given: resolving `..` by text first could skip a link.
+        let full = resolve(&without_verbatim_prefix(path));
         let disk = match fs::canonicalize(path) {
             Ok(canonical) => Disk::Exists(canonical),
-            Err(e) if is_missing(&e) => Disk::Missing,
+            Err(e) if is_missing(&e) => Disk::Missing(through_existing(&full).map(comparable)),
             Err(e) => Disk::Failed(Arc::new(e)),
         };
-        let full = resolve(&without_verbatim_prefix(path));
-        let key = match full.to_str() {
-            Some(text) if cfg!(windows) => text.to_lowercase().into(),
-            _ => full.clone(),
-        };
+        let key = comparable(full.clone());
         Place { full, key, disk }
     }
 
@@ -64,12 +63,13 @@ impl Place {
         }
         match (&self.disk, &other.disk) {
             (Disk::Exists(a), Disk::Exists(b)) => a == b,
+            (Disk::Missing(Some(a)), Disk::Missing(Some(b))) => a == b,
             _ => false,
         }
     }
 
     pub fn is_missing(&self) -> bool {
-        matches!(self.disk, Disk::Missing)
+        matches!(self.disk, Disk::Missing(_))
     }
 
     /// Why this path couldn't be checked; `None` if it exists or is missing.
@@ -106,6 +106,28 @@ impl Place {
             full.to_owned()
         })
     }
+}
+
+/// `path`, lowercase on Windows, where case doesn't matter.
+fn comparable(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(text) if cfg!(windows) => text.to_lowercase().into(),
+        _ => path,
+    }
+}
+
+/// The canonical path of the nearest folder above `full` that exists, followed by the rest of
+/// `full`. `None` if none of them can be checked.
+fn through_existing(full: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = full.components().collect();
+    (1..parts.len()).rev().find_map(|end| {
+        let canonical = fs::canonicalize(parts[..end].iter().collect::<PathBuf>()).ok()?;
+        Some(
+            parts[end..]
+                .iter()
+                .fold(canonical, |path, part| path.join(part)),
+        )
+    })
 }
 
 /// Resolves `.` and `..` without touching the disk, because stale entries no longer exist there.
@@ -189,6 +211,21 @@ mod tests {
             child.entry_path(&Place::new(tmp.path(), &real)).as_deref(),
             Some("child")
         );
+    }
+
+    #[test]
+    fn a_missing_path_matches_through_a_link_in_its_parents() {
+        // A deleted worktree can be written through another spelling of a folder that still
+        // exists, such as `/var` and `/private/var` on macOS, or short names on Windows.
+        let tmp = tempfile::tempdir().unwrap();
+        let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+        fs::create_dir(&real).unwrap();
+        link_dir(&real, &link);
+        let gone = Place::new(&link, Path::new("gone/deeper"));
+        assert!(gone.is_missing());
+        assert!(gone.same(&Place::new(&real, Path::new("gone/deeper"))));
+        assert!(!gone.same(&Place::new(&real, Path::new("other/deeper"))));
+        assert_eq!(gone.path(), link.join("gone").join("deeper"));
     }
 
     #[test]
