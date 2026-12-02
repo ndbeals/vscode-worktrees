@@ -1,7 +1,7 @@
 name: Release
 
-# Started by hand from the Actions tab. Releases the commit main points to, as v<version> from
-# Cargo.toml, once Test has passed on it. See "Releases" in CLAUDE.md.
+# Started by hand, or by mise run prepare-release. Releases the commit main points to, as
+# v<version> from Cargo.toml, after waiting for Test to pass on it. See "Releases" in CLAUDE.md.
 on: workflow_dispatch
 
 permissions: {}
@@ -13,7 +13,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Includes waiting for Test, whose jobs can each take 30 minutes.
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
@@ -32,13 +33,23 @@ jobs:
       # The first "version =" line in Cargo.toml is the package's.
       - id: version
         run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
-      - name: Test passed on this commit
+      # Waits for Test if it's still running. A run that already finished returns at once.
+      - name: Test passes on this commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=success" --jq .total_count)
-          if [ "$count" -eq 0 ]; then
-            echo "::error::Test hasn't passed for $GITHUB_SHA on main"
+          run=
+          for _ in $(seq 30); do
+            run=$(gh run list --workflow test.yml --commit "$GITHUB_SHA" --event push --branch main --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+            sleep 10
+          done
+          if [ -z "$run" ]; then
+            echo "::error::Test didn't start on $GITHUB_SHA within 5 minutes"
+            exit 1
+          fi
+          if ! gh run watch "$run" --exit-status --interval 30 > /dev/null; then
+            echo "::error::Test failed on $GITHUB_SHA"
             exit 1
           fi
       - name: The tag is new

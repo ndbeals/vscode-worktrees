@@ -205,7 +205,7 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 | `release` | build with the release profile (slower to build) |
 | `dist -- <target>` | build a release binary for one target (used by the release workflow) |
 | `changelog` | rebuild `CHANGELOG.md` from git history (never edit it by hand) |
-| `prepare-release -- <version>` | release steps 1-3 below, then wait for `Test` |
+| `prepare-release -- <version>` | release steps 1-4 below |
 | `install` | build like `release`, and install `vscode-worktrees` to cargo's bin folder |
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
@@ -213,22 +213,22 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 
 ## Releases
 
-`.github/workflows/release.yml` is started by hand from the Actions tab. It releases the commit `main`
-points to as `v<version>` from `Cargo.toml`, but only once `Test` has passed on that exact commit. It
+`.github/workflows/release.yml` is started by hand, or by `mise run prepare-release`. It releases the
+commit `main` points to as `v<version>` from `Cargo.toml`, after waiting for `Test` to pass on that
+exact commit. It
 builds six targets (Linux musl and Windows on their own runners, both Macs on a macOS runner), then
 `gh release create` makes the tag and the release, with this version's section of `CHANGELOG.md` as
 the notes. `cliff.toml` sets the changelog's format; the workflow finds a version by its
 `## v<version> - ` heading.
 
-`mise run prepare-release -- <version>` does steps 1-3 on a clean, up-to-date `main`, and stops early
-if anything is off.
+`mise run prepare-release -- <version>` does all four steps on a clean, up-to-date `main`, and stops
+early if anything is off.
 
 1. Bump `version` in `Cargo.toml`.
 2. `git fetch --tags` (the workflow makes tags on GitHub, and git-cliff splits history at them),
    then `mise run changelog`.
-3. Commit as `chore(release): v<version>`, which the changelog leaves out, push to `main`, and
-   wait for `Test` to pass.
-4. Run **Release**.
+3. Commit as `chore(release): v<version>`, which the changelog leaves out, and push to `main`.
+4. Run **Release** (`gh workflow run release.yml --ref main`). It waits for `Test` itself.
 
 Never edit `CHANGELOG.md` by hand: the next `mise run changelog` rebuilds it. The workflow never
 commits. It refuses to run if the tag, a release or a draft for the version exists. If the release
