@@ -1,7 +1,7 @@
 min_version = "2026.11.12"
 
-# Every tool this project uses is pinned here, even if it's also installed globally:
-# a fresh clone plus `mise install` must be enough.
+# Every tool this project uses is listed here, even if it's also installed globally, and
+# mise.lock pins their versions: a fresh clone plus `mise install` must be enough.
 
 [settings]
 # Rust's version comes from rust-toolchain.toml (the single source of truth, also read by
@@ -9,23 +9,12 @@ min_version = "2026.11.12"
 # mise sets RUSTUP_TOOLCHAIN.
 idiomatic_version_file_enable_tools = ["rust"]
 
+# Not here, because mise can't install it: git, which the tests run to make repos.
+
 [tools]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "latest"
-
-# bacon isn't in the mise registry, and its release zip holds one directory per target.
-# Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
-# another platform's binary. (Fallback if this breaks: "cargo:bacon", built from source.)
-[tools."github:Canop/bacon"]
-version = "3.26.0"
-
-[tools."github:Canop/bacon".platforms]
-linux-x64 = { bin_path = "x86_64-unknown-linux-musl" }
-linux-arm64 = { bin_path = "aarch64-unknown-linux-musl" }
-macos-x64 = { bin_path = "x86_64-apple-darwin" }
-macos-arm64 = { bin_path = "aarch64-apple-darwin" }
-windows-x64 = { bin_path = "x86_64-pc-windows-gnu" }
 
 # sccache settings, mirrored from .cargo/config.toml so they're set for anything run under mise,
 # not only cargo. A variable set here overrides cargo's [env], so keep the two in sync.
@@ -70,10 +59,6 @@ run = "cargo fmt"
 [tasks.lint]
 description = "Run clippy on everything, including tests"
 run = "cargo clippy --all-targets"
-
-[tasks.dev]
-description = "Watch and re-check on save (bacon)"
-run = "bacon"
 
 [tasks.run]
 description = "Run vscode-worktrees; args after `--` go to the binary"

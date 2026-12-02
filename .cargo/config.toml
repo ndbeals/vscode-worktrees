@@ -1,4 +1,4 @@
-# sccache (pinned in mise.toml) caches compiled crates in one machine-wide cache (sccache's
+# sccache (in mise.toml) caches compiled crates in one machine-wide cache (sccache's
 # default directory), shared by every checkout and worktree. Each worktree keeps its own target/,
 # so cargo's build-directory lock never makes parallel builds wait on each other; don't point
 # worktrees at a shared CARGO_TARGET_DIR.

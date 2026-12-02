@@ -182,9 +182,13 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 - **Rust** is pinned in `rust-toolchain.toml` (the single source of truth). `mise.toml` sets
   `idiomatic_version_file_enable_tools = ["rust"]` so mise reads it; never add `rust` to
   `mise.toml` `[tools]`. Check with `mise exec -- rustup show active-toolchain`.
-- **Every other tool** the project uses is pinned in the project `mise.toml`, even if it's
-  installed globally. A fresh clone plus `mise install` must be enough.
-- **sccache** (pinned in `mise.toml`, wired up in `.cargo/config.toml`) shares one machine-wide
+- **Every other tool** the project uses is listed in the project `mise.toml`, even if it's
+  installed globally, and `mise.lock` pins its exact version and checksums. A fresh clone plus
+  `mise install` must be enough. Exact versions live in `mise.lock`, so `mise.toml` can say `latest`
+  (as sccache does). After changing any version, including `rust-toolchain.toml`'s channel, run
+  `mise lock`; `mise lock --bump` updates `latest` tools and `mise lock --check` verifies. git can't
+  be installed by mise, so it's only named in a comment.
+- **sccache** (in `mise.toml`, wired up in `.cargo/config.toml`) shares one machine-wide
   compile cache across all checkouts and worktrees. Each worktree keeps its own `target/` so
   parallel builds never wait on cargo's build lock; never share a `CARGO_TARGET_DIR` between
   worktrees. Its settings are in both files; keep them in sync. Check hits with
@@ -199,7 +203,6 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 | `install` | build like `release`, and install `vscode-worktrees` to cargo's bin folder |
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
-| `dev` | bacon watch loop |
 | `run` | sync once with `vscode-worktrees`; args after `--` go to it (such as `watch`) |
 
 ## Cross-platform
