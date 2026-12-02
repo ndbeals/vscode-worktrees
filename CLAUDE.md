@@ -205,6 +205,7 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 | `release` | build with the release profile (slower to build) |
 | `dist -- <target>` | build a release binary for one target (used by the release workflow) |
 | `changelog` | rebuild `CHANGELOG.md` from git history (never edit it by hand) |
+| `prepare-release -- <version>` | release steps 1-3 below, then wait for `Test` |
 | `install` | build like `release`, and install `vscode-worktrees` to cargo's bin folder |
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
@@ -218,6 +219,9 @@ builds six targets (Linux musl and Windows on their own runners, both Macs on a 
 `gh release create` makes the tag and the release, with this version's section of `CHANGELOG.md` as
 the notes. `cliff.toml` sets the changelog's format; the workflow finds a version by its
 `## v<version> - ` heading.
+
+`mise run prepare-release -- <version>` does steps 1-3 on a clean, up-to-date `main`, and stops early
+if anything is off.
 
 1. Bump `version` in `Cargo.toml`.
 2. `git fetch --tags` (the workflow makes tags on GitHub, and git-cliff splits history at them),
@@ -235,7 +239,9 @@ job fails partway, it leaves at most a draft: delete it, then run the workflow a
 Developed and used on Windows. Keep the habits below so it works on Linux and macOS too.
 
 - Put OS-specific code behind `cfg`, with the same API everywhere.
-- No OS- or shell-specific committed config; task bodies are plain `cargo` commands.
+- No OS- or shell-specific committed config; task bodies are plain `cargo` commands. The exception
+  is a task that needs checks or loops: it's a bash script in `mise-tasks/`, which runs everywhere
+  git does (Git for Windows includes bash).
   Machine-specific tweaks (linkers, env) go in uncommitted local config. Settings for a release
   target, such as `rust-lld` for the musl targets in `.cargo/config.toml`, work from any host and
   are committed.
