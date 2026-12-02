@@ -13,6 +13,8 @@ idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
+# Writes CHANGELOG.md (mise run changelog), configured by cliff.toml.
+"aqua:orhun/git-cliff" = "2.14.2"
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "latest"
 
@@ -39,6 +41,21 @@ run = "cargo build"
 [tasks.release]
 description = "Build the tool with the release profile"
 run = "cargo build --release"
+
+[tasks.dist]
+description = "Build a release binary for one target, for example x86_64-unknown-linux-musl"
+usage = 'arg "<target>" help="Rust target triple"'
+# Windows binaries carry the C runtime, so users don't need the Visual C++ runtime installed.
+env = { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static", CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static" }
+run = [
+  "rustup target add {{usage.target}}",
+  "cargo build --release --locked --target {{usage.target}}",
+]
+
+[tasks.changelog]
+description = "Rebuild CHANGELOG.md from git history, with new commits under Cargo.toml's version"
+# cargo pkgid prints "...#name@1.2.3", or "...#1.2.3" when the folder has the package's name.
+run = "git-cliff --tag v{{ exec(command='cargo pkgid') | split(pat='#') | last | split(pat='@') | last }} -o CHANGELOG.md"
 
 [tasks.install]
 description = "Build the tool with the release profile and install it to cargo's bin folder"

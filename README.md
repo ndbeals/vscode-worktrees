@@ -5,7 +5,15 @@ shows up as a folder in the Explorer.
 
 ## Install
 
-You need Rust and git.
+Download the archive for your system from the
+[latest release](https://github.com/ndbeals/vscode-worktrees/releases/latest), and put
+`vscode-worktrees` somewhere on your `PATH`. Or install it with [mise](https://mise.jdx.dev):
+
+```sh
+mise use -g github:ndbeals/vscode-worktrees
+```
+
+Or build it yourself, with Rust and git:
 
 ```sh
 cargo install --locked --git https://github.com/ndbeals/vscode-worktrees

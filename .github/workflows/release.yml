@@ -1,0 +1,162 @@
+name: Release
+
+# Started by hand from the Actions tab. Releases the commit main points to, as v<version> from
+# Cargo.toml, once Test has passed on it. See "Releases" in CLAUDE.md.
+on: workflow_dispatch
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Only main can be released
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run Release on main, not $GITHUB_REF"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The first "version =" line in Cargo.toml is the package's.
+      - id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      - name: Test passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=success" --jq .total_count)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::Test hasn't passed for $GITHUB_SHA on main"
+            exit 1
+          fi
+      - name: The tag is new
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        # Assigned first, so a failed lookup stops the job instead of passing the check.
+        run: |
+          tags=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [ -n "$tags" ]; then
+            echo "::error::Tag v$VERSION already exists"
+            exit 1
+          fi
+      - name: CHANGELOG.md has this version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v h="## v$VERSION - " 'index($0, h) == 1 {p = 1; next} /^## / {p = 0} p' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for v$VERSION; run mise run changelog"
+            exit 1
+          fi
+
+  build:
+    needs: check
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, run: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, run: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, run: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-2025, run: false }
+          - { target: aarch64-apple-darwin, os: macos-latest, run: true }
+          # Runs under Rosetta.
+          - { target: x86_64-apple-darwin, os: macos-latest, run: true }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: rustup toolchain install
+      - run: mise run dist -- "$TARGET"
+      - name: The binary runs
+        if: matrix.run
+        run: |
+          set -o pipefail
+          "target/$TARGET/release/vscode-worktrees$EXE" --version | grep -F "$VERSION"
+      - id: pack
+        env:
+          # Stops macOS tar from adding ._ files for extended attributes.
+          COPYFILE_DISABLE: 1
+        run: |
+          name="vscode-worktrees-v$VERSION-$TARGET"
+          mkdir stage
+          cp "target/$TARGET/release/vscode-worktrees$EXE" README.md LICENSE stage/
+          cd stage
+          if [ -n "$EXE" ]; then
+            archive="$name.zip"
+            7z a -tzip "../$archive" .
+          else
+            archive="$name.tar.gz"
+            tar -czf "../$archive" -- *
+          fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.pack.outputs.archive }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ steps.pack.outputs.archive }}
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: awk -v h="## v$VERSION - " 'index($0, h) == 1 {p = 1; next} /^## / {p = 0} p' CHANGELOG.md > notes.md
+      # Again, in case a tag or release appeared while building. The list includes drafts.
+      - name: The tag and release are new
+        # Assigned first, so a failed lookup stops the job instead of passing the check.
+        run: |
+          tags=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if [ -n "$tags" ] || grep -qxF "v$VERSION" <<< "$releases"; then
+            echo "::error::A tag, release or draft for v$VERSION already exists"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      # Creates the tag on GitHub, on this exact commit.
+      - run: |
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md "${flags[@]}" dist/*

@@ -203,10 +203,32 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 |---|---|
 | `build` / `check` | build / type-check |
 | `release` | build with the release profile (slower to build) |
+| `dist -- <target>` | build a release binary for one target (used by the release workflow) |
+| `changelog` | rebuild `CHANGELOG.md` from git history (never edit it by hand) |
 | `install` | build like `release`, and install `vscode-worktrees` to cargo's bin folder |
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
 | `run` | sync once with `vscode-worktrees`; args after `--` go to it (such as `watch`) |
+
+## Releases
+
+`.github/workflows/release.yml` is started by hand from the Actions tab. It releases the commit `main`
+points to as `v<version>` from `Cargo.toml`, but only once `Test` has passed on that exact commit. It
+builds six targets (Linux musl and Windows on their own runners, both Macs on a macOS runner), then
+`gh release create` makes the tag and the release, with this version's section of `CHANGELOG.md` as
+the notes. `cliff.toml` sets the changelog's format; the workflow finds a version by its
+`## v<version> - ` heading.
+
+1. Bump `version` in `Cargo.toml`.
+2. `git fetch --tags` (the workflow makes tags on GitHub, and git-cliff splits history at them),
+   then `mise run changelog`.
+3. Commit as `chore(release): v<version>`, which the changelog leaves out, push to `main`, and
+   wait for `Test` to pass.
+4. Run **Release**.
+
+Never edit `CHANGELOG.md` by hand: the next `mise run changelog` rebuilds it. The workflow never
+commits. It refuses to run if the tag, a release or a draft for the version exists. If the release
+job fails partway, it leaves at most a draft: delete it, then run the workflow again.
 
 ## Cross-platform
 
@@ -214,7 +236,9 @@ Developed and used on Windows. Keep the habits below so it works on Linux and ma
 
 - Put OS-specific code behind `cfg`, with the same API everywhere.
 - No OS- or shell-specific committed config; task bodies are plain `cargo` commands.
-  Machine-specific tweaks (linkers, env) go in uncommitted local config.
+  Machine-specific tweaks (linkers, env) go in uncommitted local config. Settings for a release
+  target, such as `rust-lld` for the musl targets in `.cargo/config.toml`, work from any host and
+  are committed.
 
 ## Priorities
 

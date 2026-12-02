@@ -15,3 +15,10 @@ rustc-wrapper = "sccache"
 # In both modes, compiles it can't cache (such as incremental ones, cargo's dev default for our
 # own crates) skip the server's limit, and cargo's own job limit still applies to each build.
 SCCACHE_CLIENT_SIDE = "0"
+
+# Release targets (mise run dist). The crate has no C code, so Linux links with Rust's own lld from
+# any host.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

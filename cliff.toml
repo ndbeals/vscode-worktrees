@@ -1,0 +1,53 @@
+# git-cliff settings for CHANGELOG.md. Run `mise run changelog`; don't edit CHANGELOG.md by hand.
+
+[changelog]
+header = """
+# Changelog
+
+Generated from commit messages by `mise run changelog`. Don't edit it by hand.
+"""
+# The release workflow finds a version's notes by its "## v<version> - " heading.
+body = """
+{% if version -%}
+## {{ version }} - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- else -%}
+## Unreleased
+{%- endif %}
+{% set breaking = commits | filter(attribute="breaking", value=true) -%}
+{% if breaking %}
+### Breaking changes
+
+{% for commit in breaking -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }}
+{% endfor -%}
+{% endif -%}
+{% for group, commits in commits | filter(attribute="breaking", value=false) | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }}
+{% endfor -%}
+{% endfor %}
+"""
+trim = false
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+filter_commits = false
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
+# The HTML comments only set the order of the groups; striptags removes them. Breaking changes
+# get their own section first, in the body template.
+commit_parsers = [
+  # Merge commits repeat what they merge, and "chore(release): v<version>" commits only bump the
+  # version and the changelog (see Releases in CLAUDE.md).
+  { message = "^Merge ", skip = true },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^feat", group = "<!-- 1 -->Features" },
+  { message = "^fix", group = "<!-- 2 -->Fixes" },
+  { message = "^docs", group = "<!-- 3 -->Docs" },
+  { message = "^refactor", group = "<!-- 4 -->Refactoring" },
+  { message = ".*", group = "<!-- 5 -->Other" },
+]
