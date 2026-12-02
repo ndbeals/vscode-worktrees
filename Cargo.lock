@@ -2597,6 +2597,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vscode-worktrees"
+version = "0.0.1"
+dependencies = [
+ "anstream",
+ "ctrlc",
+ "gix",
+ "jsonc-parser",
+ "miette",
+ "notify",
+ "rstest",
+ "serde",
+ "serde_json",
+ "smol",
+ "sysinfo",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "usage-rs",
+ "windows-sys",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2783,31 +2808,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "vscode-worktrees"
-version = "0.0.1"
-dependencies = [
- "anstream",
- "ctrlc",
- "gix",
- "jsonc-parser",
- "miette",
- "notify",
- "rstest",
- "serde",
- "serde_json",
- "smol",
- "sysinfo",
- "tempfile",
- "thiserror",
- "toml",
- "tracing",
- "tracing-subscriber",
- "url",
- "usage-rs",
- "windows-sys",
-]
 
 [[package]]
 name = "xxhash-rust"

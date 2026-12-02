@@ -5,13 +5,13 @@ truth: update it when conventions change or emerge, and prefer it over private m
 
 ## What this is
 
-`vscode-worktrees`, a small command-line tool that finds or creates the VS Code `.code-workspace` file for the
-repo it's run in, then syncs the repo's git worktrees into the file's `folders`, so they all show in
-the Explorer. It does this once (`vscode-worktrees` or `vscode-worktrees sync`), or whenever worktrees change and on a timer, 30
-seconds by default (`vscode-worktrees watch`).
+`vscode-worktrees`, a small command-line tool that finds or creates the VS Code `.code-workspace`
+file for the repo it's run in, then syncs the repo's git worktrees into the file's `folders`, so
+they all show in the Explorer. It does this once (`vscode-worktrees` or `vscode-worktrees sync`), or
+whenever worktrees change and on a timer, 30 seconds by default (`vscode-worktrees watch`).
 
-Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` is for programs that call
-`vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides normal output, and
+Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` is for programs that
+call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides normal output, and
 `--color`/`--no-color` override the automatic choice.
 
 ## How it works
@@ -83,15 +83,16 @@ Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` 
   `.git/worktrees` with the last worktree, which ends any watch on it. Wait a moment after a change,
   because git creates `gitdir` empty and then fills it in. If watching fails, warn and keep using
   the timer.
-- Live worktrees' entries get `"vscode-worktrees-managed": true`; no other value counts. Once its worktree is
-  gone, a marked entry is removed wherever it is, unless it's a live worktree of another repo, since
-  repos can share a workspace file. Entries directly under the main checkout's
+- Live worktrees' entries get `"vscode-worktrees-managed": true`; no other value counts. Once its
+  worktree is gone, a marked entry is removed wherever it is, unless it's a live worktree of another
+  repo, since repos can share a workspace file. Entries directly under the main checkout's
   `.claude/worktrees/`, and worktrees git still lists as gone, are removed even without the marker.
   All other folders belong to the user.
 - Syncing only edits the workspace file and, when creating one, the repo's shared `info/exclude`.
-  `vscode-worktrees completion <shell>` works anywhere, and only writes a file (the shell's completion script)
-  with `--install`. Tests never use `--install`, because it writes to the real user folders. `vscode-worktrees`
-  never changes `.gitignore`, and never creates, changes or removes worktrees.
+  `vscode-worktrees completion <shell>` works anywhere, and only writes a file (the shell's
+  completion script) with `--install`. Tests never use `--install`, because it writes to the real
+  user folders. `vscode-worktrees` never changes `.gitignore`, and never creates, changes or removes
+  worktrees.
 - Branches are only for messages, and are only read for this repo's worktrees. A failed branch read
   is only logged. It never gives a warning, fails a sync or changes an entry.
 - The file is JSONC. Edit it through `jsonc-parser`'s CST so comments, formatting and settings
@@ -104,19 +105,19 @@ Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` 
 - Compare paths with `Place`, which handles case, slashes and links. Never write canonical paths.
   (The one exception is in `worktree_place` in `src/system/repo.rs`, when no other path is right.)
 - stdout only has events, `--help`, `--version`, the usage spec, completion scripts and replies to
-  completion requests. `vscode-worktrees __usage_spec__` always prints KDL, even with `--json`. Completion
-  output, including what `--install` prints to stderr, is always plain text, even with `--json`,
-  and `-q` doesn't hide it. Reports (errors, warnings and panics) and logs go to stderr. A problem
-  that's reported isn't also logged.
-- `Cli::parse()` runs before any other setup except the panic hook. Don't check the raw arguments for
-  flags. `usage-rs` prints help, the version, the usage spec, completion replies and bad arguments,
-  then exits. Bad arguments are always text on stderr with exit code 2, even with `--json`.
-  `--color` and `--no-color` don't affect what it prints, but `NO_COLOR` does.
+  completion requests. `vscode-worktrees __usage_spec__` always prints KDL, even with `--json`.
+  Completion output, including what `--install` prints to stderr, is always plain text, even with
+  `--json`, and `-q` doesn't hide it. Reports (errors, warnings and panics) and logs go to stderr. A
+  problem that's reported isn't also logged.
+- `Cli::parse()` runs before any other setup except the panic hook. Don't check the raw arguments
+  for flags. `usage-rs` prints help, the version, the usage spec, completion replies and bad
+  arguments, then exits. Bad arguments are always text on stderr with exit code 2, even with
+  `--json`. `--color` and `--no-color` don't affect what it prints, but `NO_COLOR` does.
 - JSON reports never contain colour codes, not even escaped ones or ones from a path. Check this on
   the parsed JSON, because the raw JSON hides an escaped ESC.
-- Event names, their fields and error codes are an interface for programs that call `vscode-worktrees`. Adding
-  one is fine, but changing or removing one is a breaking change. Messages, help and log contents
-  can change at any time.
+- Event names, their fields and error codes are an interface for programs that call
+  `vscode-worktrees`. Adding one is fine, but changing or removing one is a breaking change.
+  Messages, help and log contents can change at any time.
 - Text events are `<timestamp> <type><padding> <message>`. The timestamp is the same as in logs. The
   type is a word of up to 7 letters, and the message doesn't repeat it. JSON events have the same
   message, put the time in `timestamp` like JSON logs, and use `event` instead of the type.
@@ -126,24 +127,25 @@ Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` 
   reporters around. Tests use `output::capture`, which only sees its own thread. Name providers
   return errors instead, and `first_name` reports them as warnings.
 - Logs are `tracing` events, not spans, with paths and other values in fields. Logging never
-  changes a decision.
-- Tests never use real VS Code data or real workspace files. Running `vscode-worktrees` in a real repo changes
-  its files, so try it in a temporary one.
+  changes a decision. `RUST_LOG` targets can use the program's name, `vscode-worktrees`, for the
+  crate's, `vscode_worktrees`.
+- Tests never use real VS Code data or real workspace files. Running `vscode-worktrees` in a real
+  repo changes its files, so try it in a temporary one.
 - Tests get the paths of worktrees outside the repo from git, with `listed_path`. Don't build them
   from the temporary folder's path, because it can be written in two ways: `/var` and
   `/private/var` on macOS, or short and long names on Windows.
-- Tests run `vscode-worktrees` in the background with `Running`, or `Watching` for watch mode with JSON. Make
-  the `TestRepo` first, so `vscode-worktrees` is stopped before its repo is deleted. Every wait has the same
-  60-second limit, `LIMIT`.
+- Tests run `vscode-worktrees` in the background with `Running`, or `Watching` for watch mode with
+  JSON. Make the `TestRepo` first, so `vscode-worktrees` is stopped before its repo is deleted.
+  Every wait has the same 60-second limit, `LIMIT`.
 - Tests press Ctrl+C with `press_ctrl_c`. Linux and macOS send `SIGINT`. On Windows, the test
-  program runs itself again as a helper, which leaves its own console, attaches to `vscode-worktrees`' and
-  sends it a real Ctrl+C. It sends nothing if an earlier step fails. Never replace it with
-  Ctrl+Break, which would stop `vscode-worktrees` even if it ignored Ctrl+C.
-- On Windows, each `vscode-worktrees` that `Running` starts has its own hidden console, because Ctrl+C goes to
-  every process in a console. Otherwise, it could also stop the tests and whatever runs them. New
-  processes inherit whether Ctrl+C is ignored, so `prepare` turns it back on before starting one.
-  Only the test that checks an ignored Ctrl+C uses `CREATE_NEW_PROCESS_GROUP`, which turns it off.
-  `unsafe` code only goes in `tests/cli/ctrl_c.rs`.
+  program runs itself again as a helper, which leaves its own console, attaches to the console of
+  `vscode-worktrees` and sends it a real Ctrl+C. It sends nothing if an earlier step fails. Never
+  replace it with Ctrl+Break, which would stop `vscode-worktrees` even if it ignored Ctrl+C.
+- On Windows, each `vscode-worktrees` that `Running` starts has its own hidden console, because
+  Ctrl+C goes to every process in a console. Otherwise, it could also stop the tests and whatever
+  runs them. New processes inherit whether Ctrl+C is ignored, so `prepare` turns it back on before
+  starting one. Only the test that checks an ignored Ctrl+C uses `CREATE_NEW_PROCESS_GROUP`, which
+  turns it off. `unsafe` code only goes in `tests/cli/ctrl_c.rs`.
 - Watch tests of git changes use `--interval 3600`, so the timer can't hide broken change detection.
   Use `--interval 1` only for deleting a worktree by hand, or changing only the workspace file,
   while `vscode-worktrees` runs.
@@ -154,8 +156,8 @@ Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` 
 ## Errors
 
 - Functions return `miette::Result`, unless their caller needs a typed error. Every error and
-  warning the user sees gets a `vscode_worktrees::<area>::<problem>` code, except bad arguments. Only add help if
-  the fix is known, and don't repeat a cause in the message.
+  warning the user sees gets a `vscode_worktrees::<area>::<problem>` code, except bad arguments.
+  Only add help if the fix is known, and don't repeat a cause in the message.
 - Give every one of them a type that derives `thiserror::Error` and `miette::Diagnostic`, even if
   it's only used once. Put the message in `#[error]`, and the code, help and severity in
   `#[diagnostic]`. Group related ones in an enum for each module. Use a `#[help]` field if the help

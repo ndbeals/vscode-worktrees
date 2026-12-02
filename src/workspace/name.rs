@@ -15,7 +15,10 @@ use crate::ui::report::ParseError;
 #[derive(Debug, Error, Diagnostic)]
 enum NameError {
     #[error("the -w name {0:?} isn't a valid filename")]
-    #[diagnostic(code(vscode_worktrees::name::invalid), help("choose a different -w name"))]
+    #[diagnostic(
+        code(vscode_worktrees::name::invalid),
+        help("choose a different -w name")
+    )]
     InvalidFlag(String),
     #[error("couldn't find a name for the new workspace file")]
     #[diagnostic(code(vscode_worktrees::name::none), help("choose one with -w <name>"))]

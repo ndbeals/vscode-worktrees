@@ -47,10 +47,10 @@ fn assert_only_report(ended: &Ended, severity: &str, code: &str) {
     assert_eq!(report["code"], code, "{report}");
 }
 
-/// Runs `vscode-worktrees` in the root, and stops watch mode after its first sync. Checks that it uses
-/// `<name>.code-workspace` for this reason, or creates it if there's no reason. Also checks the
-/// whole file, that `added` are the only entries it added, and that no other workspace files were
-/// changed or created. The caller checks the reports.
+/// Runs `vscode-worktrees` in the root, and stops watch mode after its first sync. Checks that it
+/// uses `<name>.code-workspace` for this reason, or creates it if there's no reason. Also checks
+/// the whole file, that `added` are the only entries it added, and that no other workspace files
+/// were changed or created. The caller checks the reports.
 fn assert_starts(
     repo: &TestRepo,
     flag: Option<&str>,
@@ -104,8 +104,8 @@ fn assert_starts(
     ended
 }
 
-/// Runs `vscode-worktrees` in `dir` until it exits by itself. Checks that it fails with only this error, sends
-/// no events, and doesn't change or create any workspace files there.
+/// Runs `vscode-worktrees` in `dir` until it exits by itself. Checks that it fails with only this
+/// error, sends no events, and doesn't change or create any workspace files there.
 fn assert_fails(repo: &TestRepo, dir: &Path, flag: Option<&str>, mode: Mode, error: &str) {
     let before = workspace_files(dir);
     let args = name_args(flag);
@@ -173,7 +173,13 @@ fn outside_a_repo_changes_nothing(
     let repo = TestRepo::new();
     let file = repo.base.join("first.code-workspace");
     fs::write(file, text(Base::Existing, &[])).unwrap();
-    assert_fails(&repo, &repo.base, flag, mode, "vscode_worktrees::repo::not_found");
+    assert_fails(
+        &repo,
+        &repo.base,
+        flag,
+        mode,
+        "vscode_worktrees::repo::not_found",
+    );
 }
 
 #[rstest]
@@ -240,7 +246,11 @@ fn a_name_follows_the_disks_case_rules(#[values(Mode::Once, Mode::Watch)] mode: 
 #[rstest]
 fn an_invalid_name_changes_nothing(
     #[values(0, 1, 2)] files: usize,
-    #[values(("", "vscode_worktrees::name::invalid"), ("a/", "vscode_worktrees::name::invalid"), ("a/b", "vscode_worktrees::choose::no_file"))]
+    #[values(
+        ("", "vscode_worktrees::name::invalid"),
+        ("a/", "vscode_worktrees::name::invalid"),
+        ("a/b", "vscode_worktrees::choose::no_file")
+    )]
     bad: (&str, &str),
     #[values(Mode::Once, Mode::Watch)] mode: Mode,
 ) {
@@ -268,7 +278,11 @@ fn a_name_never_reads_vscode_data(#[values(Mode::Once, Mode::Watch)] mode: Mode)
     }
     // This shows that reading the data would give a warning.
     let ended = assert_starts(&repo, None, mode, ("first", Some("only")), &[]);
-    assert_only_report(&ended, "warning", "vscode_worktrees::choose::windows_unknown");
+    assert_only_report(
+        &ended,
+        "warning",
+        "vscode_worktrees::choose::windows_unknown",
+    );
 
     let chosen = ("first", Some("named"));
     assert_starts(&repo, Some("first"), mode, chosen, &[]).assert_no_reports();

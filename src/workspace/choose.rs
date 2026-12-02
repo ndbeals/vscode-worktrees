@@ -41,8 +41,8 @@ enum ChooseError {
         help(
             "choose one in this folder with -w <name>, or keep only one of these open in \
              VS Code:\n{files}\n\
-             note: if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
-             outside it"
+             note: if that's already true, click into VS Code, then run vscode-worktrees from a \
+             terminal outside it"
         )
     )]
     SeveralOpen { files: String },
@@ -521,8 +521,8 @@ mod tests {
             a.display().to_string(),
             b.display().to_string(),
             "-w <name>".to_owned(),
-            "\nnote: if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
-             outside it"
+            "\nnote: if that's already true, click into VS Code, then run vscode-worktrees from a \
+             terminal outside it"
                 .to_owned(),
         ];
         let both = [Window::Workspace(a), Window::Workspace(b)];

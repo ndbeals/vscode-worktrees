@@ -13,8 +13,8 @@ use crate::workspace::{
     Base, Delete, assert_text, delete_worktree, listed_path, text, workspace_files,
 };
 
-/// Runs `vscode-worktrees --json` in the root. Checks that it succeeds, ends with `done` and has nothing on
-/// stderr, and returns its events.
+/// Runs `vscode-worktrees --json` in the root. Checks that it succeeds, ends with `done` and has
+/// nothing on stderr, and returns its events.
 fn run_once(repo: &TestRepo, args: &[&str]) -> Vec<Value> {
     let args = [&["--json"][..], args].concat();
     let (code, out, err) = vscode_worktrees(repo, &repo.root, &args);
@@ -199,10 +199,11 @@ enum Mode {
 
 #[rstest]
 fn a_broken_file_is_an_error_and_is_not_changed(
-    #[values(("{", "vscode_worktrees::workspace::invalid"), ("{}", "vscode_worktrees::workspace::no_folders"))] broken: (
-        &str,
-        &str,
-    ),
+    #[values(
+        ("{", "vscode_worktrees::workspace::invalid"),
+        ("{}", "vscode_worktrees::workspace::no_folders")
+    )]
+    broken: (&str, &str),
     #[values(Mode::Once, Mode::Watch)] mode: Mode,
     #[values(None, Some("first"))] flag: Option<&str>,
 ) {

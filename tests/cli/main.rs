@@ -18,7 +18,7 @@ use std::process::Stdio;
 use common::{TestRepo, git};
 #[cfg(unix)]
 use program::isolated;
-use program::{command, json_lines, run, without_times, vscode_worktrees};
+use program::{command, json_lines, run, vscode_worktrees, without_times};
 use serde_json::{Value, json};
 use watching::{Running, Watching};
 
@@ -61,7 +61,10 @@ fn creates_then_reuses_a_workspace_file() {
         "{out}"
     );
     let text = fs::read_to_string(repo.root.join("mine.code-workspace")).unwrap();
-    assert_eq!(text.matches("\"vscode-worktrees-managed\": true").count(), 1);
+    assert_eq!(
+        text.matches("\"vscode-worktrees-managed\": true").count(),
+        1
+    );
 
     let (code, out, _) = vscode_worktrees(&repo, &repo.root, &[]);
     assert_eq!(code, Some(0));
@@ -157,7 +160,8 @@ fn explains_where_to_run_it() {
         let (code, out, err) = vscode_worktrees(&repo, &sub, args);
         assert_eq!((code, out.as_str()), (Some(1), ""));
         assert!(
-            err.contains("vscode_worktrees::repo::not_top") && err.contains(&repo.root.display().to_string()),
+            err.contains("vscode_worktrees::repo::not_top")
+                && err.contains(&repo.root.display().to_string()),
             "{err}"
         );
         let (code, out, err) = vscode_worktrees(&repo, &repo.base, args);
@@ -192,7 +196,10 @@ fn a_failed_sync_does_not_print_success() {
         without_times(&out).starts_with("using ") && !out.contains("success"),
         "{out}"
     );
-    assert!(err.contains("vscode_worktrees::workspace::invalid"), "{err}");
+    assert!(
+        err.contains("vscode_worktrees::workspace::invalid"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -232,7 +239,8 @@ fn prints_a_completion_script_outside_a_repo() {
         let (code, out, err) = vscode_worktrees(&repo, &repo.base, args);
         assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
         assert!(
-            out.contains("Register-ArgumentCompleter") && out.contains("'vscode-worktrees' __complete_word__"),
+            out.contains("Register-ArgumentCompleter")
+                && out.contains("'vscode-worktrees' __complete_word__"),
             "{out}"
         );
     }
@@ -279,18 +287,34 @@ fn prints_its_usage_spec_even_with_json() {
 #[test]
 fn answers_completion_requests() {
     let repo = TestRepo::new();
-    let args = ["__complete_word__", "--shell", "fish", "--line", "vscode-worktrees w"];
+    let args = [
+        "__complete_word__",
+        "--shell",
+        "fish",
+        "--line",
+        "vscode-worktrees w",
+    ];
     let (code, out, err) = vscode_worktrees(&repo, &repo.base, &args);
     assert_eq!((code, err.as_str()), (Some(0), ""));
     assert!(out.starts_with("watch\t"), "{out}");
 
-    let args = ["__complete_word__", "--shell", "fish", "--line", "vscode-worktrees s"];
+    let args = [
+        "__complete_word__",
+        "--shell",
+        "fish",
+        "--line",
+        "vscode-worktrees s",
+    ];
     let (code, out, err) = vscode_worktrees(&repo, &repo.base, &args);
     assert_eq!((code, err.as_str()), (Some(0), ""));
     assert!(out.starts_with("sync\tSync once (default)"), "{out}");
 
     // The marker that asks the shell for workspace files has to keep its control character.
-    for line in ["vscode-worktrees -w ", "vscode-worktrees --workspace ", "vscode-worktrees sync -w sub/"] {
+    for line in [
+        "vscode-worktrees -w ",
+        "vscode-worktrees --workspace ",
+        "vscode-worktrees sync -w sub/",
+    ] {
         let args = ["__complete_word__", "--shell", "fish", "--line", line];
         let (code, out, _) = vscode_worktrees(&repo, &repo.base, &args);
         assert_eq!(code, Some(0), "{line}");
@@ -344,7 +368,11 @@ fn json_errors_go_to_stderr() {
     fs::create_dir(&sub).unwrap();
     for args in [&["--json"][..], &["--json", "watch"], &["watch", "--json"]] {
         for (dir, expected, severity) in [
-            (&repo.root, "vscode_worktrees::choose::several_found", "error"),
+            (
+                &repo.root,
+                "vscode_worktrees::choose::several_found",
+                "error",
+            ),
             (&sub, "vscode_worktrees::repo::not_top", "warning"),
         ] {
             let (code, out, err) = vscode_worktrees(&repo, dir, args);
@@ -369,7 +397,10 @@ fn bad_arguments_are_plain_text_even_with_json() {
     for args in [&["--json", "--help"][..], &["--json", "--version"], &["-V"]] {
         let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
         assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
-        assert!(out.contains("vscode-worktrees") && !out.starts_with('{'), "{out}");
+        assert!(
+            out.contains("vscode-worktrees") && !out.starts_with('{'),
+            "{out}"
+        );
     }
 }
 
@@ -384,7 +415,10 @@ fn quiet_hides_only_stdout() {
         let repo = repo_with_warning();
         let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
         assert_eq!((code, out.as_str()), (Some(0), ""), "{args:?}");
-        assert!(err.contains("vscode_worktrees::sync::folder_unknown"), "{err}");
+        assert!(
+            err.contains("vscode_worktrees::sync::folder_unknown"),
+            "{err}"
+        );
         let text = fs::read_to_string(repo.root.join("a.code-workspace")).unwrap();
         assert!(text.contains("vscode-worktrees-managed"), "{text}");
     }
@@ -393,7 +427,10 @@ fn quiet_hides_only_stdout() {
     for args in [&["-q"][..], &["-q", "watch"], &["watch", "-q"]] {
         let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
         assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?}");
-        assert!(err.contains("vscode_worktrees::choose::several_found"), "{err}");
+        assert!(
+            err.contains("vscode_worktrees::choose::several_found"),
+            "{err}"
+        );
     }
     let (code, out, _) = vscode_worktrees(&repo, &repo.root, &["-q", "--help"]);
     assert_eq!(code, Some(0));
@@ -446,7 +483,11 @@ fn colour_flags_override_the_environment() {
         &["--color", "watch", "--no-color"],
         &["--no-color", "watch", "--color"],
     ] {
-        assert_eq!(vscode_worktrees(&bad, &bad.root, args).0, Some(2), "{args:?}");
+        assert_eq!(
+            vscode_worktrees(&bad, &bad.root, args).0,
+            Some(2),
+            "{args:?}"
+        );
     }
 }
 
@@ -493,7 +534,10 @@ fn quiet_watch_prints_nothing_to_stdout() {
         // on Windows.
         let warning = program.next_err();
         let text = fs::read_to_string(repo.root.join("a.code-workspace")).unwrap();
-        assert!(text.contains("vscode-worktrees-managed"), "{args:?}: {warning}");
+        assert!(
+            text.contains("vscode-worktrees-managed"),
+            "{args:?}: {warning}"
+        );
         program.press_ctrl_c();
         let (code, out, _) = program.finish();
         assert_eq!(code, Some(0), "{args:?}");
@@ -538,7 +582,11 @@ fn sync_is_the_default_command() {
 
     for args in [&["-w", "mine", "sync"][..], &["sync", "-w", "mine"]] {
         let repo = TestRepo::new();
-        assert_eq!(vscode_worktrees(&repo, &repo.root, args).0, Some(0), "{args:?}");
+        assert_eq!(
+            vscode_worktrees(&repo, &repo.root, args).0,
+            Some(0),
+            "{args:?}"
+        );
         assert!(repo.root.join("mine.code-workspace").exists(), "{args:?}");
     }
 
@@ -626,7 +674,11 @@ fn logs_only_appear_when_asked_for() {
         &["-q", "watch", "-v"],
         &["-v", "watch", "-q"],
     ] {
-        assert_eq!(vscode_worktrees(&repo, &repo.root, args).0, Some(2), "{args:?}");
+        assert_eq!(
+            vscode_worktrees(&repo, &repo.root, args).0,
+            Some(2),
+            "{args:?}"
+        );
     }
 }
 
@@ -713,7 +765,10 @@ fn log_format_only_changes_logs() {
         assert!(out.lines().all(|line| is_json(line) == json_out), "{out}");
         assert!(err.lines().all(|line| is_json(line) == json_logs), "{err}");
     }
-    assert_eq!(vscode_worktrees(&repo, &repo.root, &["--log-format", "x"]).0, Some(2));
+    assert_eq!(
+        vscode_worktrees(&repo, &repo.root, &["--log-format", "x"]).0,
+        Some(2)
+    );
 
     let repo = repo_with_two_files();
     for color in [false, true] {
@@ -724,7 +779,10 @@ fn log_format_only_changes_logs() {
         let (_, _, err) = vscode_worktrees(&repo, &repo.root, &args);
         let (reports, logs): (Vec<_>, Vec<_>) = err.lines().partition(|line| is_json(line));
         assert_eq!(reports.len(), 1, "{err}");
-        assert!(reports[0].contains("vscode_worktrees::choose::several_found"), "{err}");
+        assert!(
+            reports[0].contains("vscode_worktrees::choose::several_found"),
+            "{err}"
+        );
         assert!(!reports[0].contains('\x1b'), "{err:?}");
         assert!(!logs.is_empty(), "{err}");
         assert!(
@@ -773,6 +831,7 @@ fn rust_log_works_without_verbose() {
     let repo = synced_repo();
     for (value, text) in [
         ("vscode_worktrees=debug", "chose workspace file"),
+        ("vscode-worktrees=debug", "chose workspace file"),
         ("!!!", "vscode_worktrees::log::filter"),
     ] {
         let (code, _, err) = run(command(&repo, &repo.root, &[]).env("RUST_LOG", value));

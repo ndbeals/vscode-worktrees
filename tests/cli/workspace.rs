@@ -44,7 +44,9 @@ pub fn text(base: Base, entries: &[String]) -> String {
     };
     let entry = |path: &String| {
         let path = quoted(path);
-        format!(",\n\t\t{{\n\t\t\t\"path\": {path},\n\t\t\t\"vscode-worktrees-managed\": true\n\t\t}}")
+        format!(
+            ",\n\t\t{{\n\t\t\t\"path\": {path},\n\t\t\t\"vscode-worktrees-managed\": true\n\t\t}}"
+        )
     };
     let entries: String = entries.iter().map(entry).collect();
     base.replace("\n\t],", &format!("{entries}\n\t],"))
@@ -78,8 +80,9 @@ pub fn listed_path(repo: &TestRepo, worktree: &Path) -> String {
     path.to_owned()
 }
 
-/// Checks the whole file. The managed entries can be in any order. Only call this when `vscode-worktrees` can't
-/// be writing the file, because reading it can make the write fail on Windows.
+/// Checks the whole file. The managed entries can be in any order. Only call this when
+/// `vscode-worktrees` can't be writing the file, because reading it can make the write fail on
+/// Windows.
 pub fn assert_text(file: &Path, base: Base, entries: &[String]) {
     let found = fs::read_to_string(file).unwrap();
     let mut entries = entries.to_vec();
@@ -87,8 +90,8 @@ pub fn assert_text(file: &Path, base: Base, entries: &[String]) {
     assert_eq!(found, text(base, &entries));
 }
 
-/// Every workspace file in `dir`, by filename, with its bytes. Only call this when `vscode-worktrees` can't be
-/// writing one, for the same reason as `assert_text`.
+/// Every workspace file in `dir`, by filename, with its bytes. Only call this when
+/// `vscode-worktrees` can't be writing one, for the same reason as `assert_text`.
 pub fn workspace_files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(dir)
         .unwrap()

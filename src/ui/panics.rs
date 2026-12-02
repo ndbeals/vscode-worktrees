@@ -128,7 +128,11 @@ mod tests {
                 let output = child.output().unwrap();
                 let err = String::from_utf8(output.stderr).unwrap();
                 assert_eq!(output.status.code(), Some(101), "{err}");
-                assert_eq!(err.matches("vscode_worktrees::internal::panic").count(), 1, "{err}");
+                assert_eq!(
+                    err.matches("vscode_worktrees::internal::panic").count(),
+                    1,
+                    "{err}"
+                );
                 assert!(err.contains("boom") && !err.contains("Error: "), "{err}");
                 if format == "json" {
                     assert_eq!(err.lines().count(), 1, "{err}");

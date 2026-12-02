@@ -32,7 +32,10 @@ enum FoldersError {
     )]
     Invalid { error: ParseError },
     #[error("there's no `folders` list in {}", .file.display())]
-    #[diagnostic(code(vscode_worktrees::workspace::no_folders), help("add `\"folders\": []` to it"))]
+    #[diagnostic(
+        code(vscode_worktrees::workspace::no_folders),
+        help("add `\"folders\": []` to it")
+    )]
     Missing { file: PathBuf },
     #[error("can't add the worktree {}: its path isn't valid UTF-8", .path.display())]
     #[diagnostic(code(vscode_worktrees::sync::not_utf8))]
@@ -512,7 +515,10 @@ mod tests {
     fn a_file_without_folders_says_so() {
         for text in ["", "// only a comment", "[]", "{}", r#"{"folders": {}}"#] {
             let error = value(&*folder_paths(text, file()).unwrap_err());
-            assert_eq!(error["code"], "vscode_worktrees::workspace::no_folders", "{text}");
+            assert_eq!(
+                error["code"], "vscode_worktrees::workspace::no_folders",
+                "{text}"
+            );
             let message = error["message"].as_str().unwrap();
             assert!(message.contains(&file().display().to_string()), "{message}");
             assert_eq!(error["labels"], serde_json::json!([]));
@@ -536,7 +542,9 @@ mod tests {
         let synced = sync(multiline, &["a"]);
         assert!(synced.text.contains("// mine\n"), "{}", synced.text);
         assert!(
-            synced.text.contains("\n\t\t\t\"vscode-worktrees-managed\": true\n\t\t}"),
+            synced
+                .text
+                .contains("\n\t\t\t\"vscode-worktrees-managed\": true\n\t\t}"),
             "{}",
             synced.text
         );
@@ -600,7 +608,9 @@ mod tests {
             ),
         ];
         for (path, reason, log) in cases {
-            let text = format!(r#"{{"folders": [{{ "path": "{path}", "vscode-worktrees-managed": true }}]}}"#);
+            let text = format!(
+                r#"{{"folders": [{{ "path": "{path}", "vscode-worktrees-managed": true }}]}}"#
+            );
             let gone = vec![(".claude/worktrees/gone", State::Gone)];
             let (synced, logs) = capture(|| sync_with(&text, gone, || State::Gone));
             assert_eq!(synced.removed, [(entry(path, None), reason)]);
@@ -636,7 +646,9 @@ mod tests {
     #[test]
     fn puts_back_a_lost_marker() {
         let first = sync(ONLY_ROOT, &["a"]);
-        let lost = first.text.replace(",\n\t\t\t\"vscode-worktrees-managed\": true", "");
+        let lost = first
+            .text
+            .replace(",\n\t\t\t\"vscode-worktrees-managed\": true", "");
         assert_ne!(lost, first.text);
         assert_eq!(sync(&lost, &["a"]).text, first.text);
     }
@@ -644,7 +656,9 @@ mod tests {
     #[test]
     fn only_true_counts_as_marked() {
         for value in ["false", "null", "1", "\"true\""] {
-            let text = format!(r#"{{"folders": [{{ "path": "../a", "vscode-worktrees-managed": {value} }}]}}"#);
+            let text = format!(
+                r#"{{"folders": [{{ "path": "../a", "vscode-worktrees-managed": {value} }}]}}"#
+            );
             assert!(!sync(&text, &["../a"]).changed(), "{value}");
             assert!(!sync(&text, &[]).changed(), "{value}");
         }
@@ -652,8 +666,7 @@ mod tests {
 
     #[test]
     fn removes_marked_entries_anywhere_but_not_the_users_own() {
-        let text =
-            r#"{"folders": [{ "path": "../mine" }, { "path": "../old", "vscode-worktrees-managed": true }]}"#;
+        let text = r#"{"folders": [{ "path": "../mine" }, { "path": "../old", "vscode-worktrees-managed": true }]}"#;
         let synced = sync(text, &[]);
         assert_eq!(removed(&synced), ["../old"]);
         assert_eq!(folder_paths(&synced.text, file()).unwrap(), ["../mine"]);
@@ -668,7 +681,11 @@ mod tests {
         assert!(!live.changed() && live.warnings.is_empty());
         let unknown = sync_with(text, vec![], denied);
         assert!(!unknown.changed());
-        assert_denied(&unknown.warnings, "vscode_worktrees::sync::owner_unknown", "../b");
+        assert_denied(
+            &unknown.warnings,
+            "vscode_worktrees::sync::owner_unknown",
+            "../b",
+        );
     }
 
     #[test]
@@ -690,7 +707,11 @@ mod tests {
             assert_eq!(paths(&synced.added), ["new"]);
             assert!(synced.marked.is_empty() && synced.removed.is_empty());
             let path = place("../u").path().display().to_string();
-            assert_denied(&synced.warnings, "vscode_worktrees::sync::worktree_unknown", &path);
+            assert_denied(
+                &synced.warnings,
+                "vscode_worktrees::sync::worktree_unknown",
+                &path,
+            );
         }
     }
 
@@ -787,6 +808,9 @@ mod tests {
         assert!(!synced.changed());
         assert_eq!(synced.listed, 0);
         assert_eq!(synced.warnings.len(), 1);
-        assert_eq!(value(&*synced.warnings[0])["code"], "vscode_worktrees::sync::not_utf8");
+        assert_eq!(
+            value(&*synced.warnings[0])["code"],
+            "vscode_worktrees::sync::not_utf8"
+        );
     }
 }

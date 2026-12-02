@@ -286,8 +286,8 @@ impl Ended {
         assert!(self.reports.is_empty(), "{self:#?}");
     }
 
-    /// Only allows the warnings `vscode_worktrees::repo::unreadable`, if there's also a `recovered` event, and
-    /// `vscode_worktrees::sync::worktree_unknown`, only on Windows.
+    /// Only allows the warnings `vscode_worktrees::repo::unreadable`, if there's also a `recovered`
+    /// event, and `vscode_worktrees::sync::worktree_unknown`, only on Windows.
     pub fn assert_only_brief_failures(&self) {
         let recovered = self
             .events

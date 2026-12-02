@@ -34,8 +34,8 @@ fn paths<'a>(ended: &'a Ended, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// Replaces the file in one step, so that `vscode-worktrees` never reads a partly written one. Keeps trying
-/// until `LIMIT`, because this can briefly fail on Windows.
+/// Replaces the file in one step, so that `vscode-worktrees` never reads a partly written one.
+/// Keeps trying until `LIMIT`, because this can briefly fail on Windows.
 fn replace(file: &Path, text: &str) {
     let temp = file.with_extension("tmp");
     fs::write(&temp, text).unwrap();
@@ -216,7 +216,10 @@ fn exits_if_the_file_is_deleted() {
     let [report] = &ended.reports[..] else {
         panic!("{ended:#?}");
     };
-    assert_eq!(report["code"], "vscode_worktrees::workspace::deleted", "{ended:#?}");
+    assert_eq!(
+        report["code"], "vscode_worktrees::workspace::deleted",
+        "{ended:#?}"
+    );
     assert_eq!(report["severity"], "error", "{ended:#?}");
     let files = workspace_files(&repo.root);
     assert!(files.is_empty(), "{files:?}\n{ended:#?}");

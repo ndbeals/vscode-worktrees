@@ -17,7 +17,7 @@ use miette::Result;
 use usage_rs::RunAsyncWith;
 
 use crate::app::Context;
-use crate::cli::{Commands, Cli};
+use crate::cli::{Cli, Commands};
 use crate::commands::sync::SyncOnce;
 use crate::system::vscode::VsCode;
 use crate::ui::{logging, output, panics};

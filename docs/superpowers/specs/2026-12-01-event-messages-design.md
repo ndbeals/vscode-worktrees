@@ -34,9 +34,9 @@ stopped watch ended, exiting
 - A later change made `-w` choose or create a file, so it's never ignored. It removed the `ignored`
   message and the `flag_ignored` event (a breaking change), and added the `named` value to `reason`.
 - `open` adds `(folder open without it)` if the folder is already open without the workspace file.
-- `removed` says "from workspace", because `vscode-worktrees` never deletes the worktree itself. "Not a live
-  worktree" is for unlisted leftovers directly in `.claude/worktrees/`. Every other removal is
-  "worktree gone".
+- `removed` says "from workspace", because `vscode-worktrees` never deletes the worktree itself.
+  "Not a live worktree" is for unlisted leftovers directly in `.claude/worktrees/`. Every other
+  removal is "worktree gone".
 - `checked` counts this repo's live worktrees that have an entry in the file. It counts each one
   once, and doesn't count other folders or other repos' worktrees.
 - `success` gives the number of entries added, marked and removed, in that order, without zeros.
@@ -61,7 +61,8 @@ are only in `message` for now, because a new field can't be removed later withou
 ## Approaches
 
 - **Reword only:** the smallest change, but it can't add removal reasons or counts.
-- **Reword, and show what `vscode-worktrees` already knows:** adds those without any new reads, but no branches.
+- **Reword, and show what `vscode-worktrees` already knows:** adds those without any new reads, but
+  no branches.
 - **Also show branches (the user's choice):** the most useful, but needs the new reads above.
 
 ## Not included

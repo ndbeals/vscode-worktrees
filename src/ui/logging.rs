@@ -75,7 +75,10 @@ where
     ) -> fmt::Result {
         let level = *event.metadata().level();
         let target = event.metadata().target();
-        let target = format!("{}:", target.strip_prefix("vscode_worktrees::").unwrap_or(target));
+        let target = format!(
+            "{}:",
+            target.strip_prefix("vscode_worktrees::").unwrap_or(target)
+        );
         // The default format's colours.
         let (dim, color, reset) = if writer.has_ansi_escapes() {
             let color = match level {
@@ -112,8 +115,12 @@ fn filter(verbose: u8, rust_log: Option<&OsStr>) -> (String, Option<Report>) {
     let Some(value) = rust_log.filter(|value| !value.is_empty()) else {
         return (DEFAULT.to_owned(), None);
     };
-    let source = match value.to_str().map(|text| (text, EnvFilter::try_new(text))) {
-        Some((text, Ok(_))) => return (text.to_owned(), None),
+    let parsed = value.to_str().map(with_crate_name).map(|text| {
+        let parsed = EnvFilter::try_new(&text);
+        (text, parsed)
+    });
+    let source = match parsed {
+        Some((text, Ok(_))) => return (text, None),
         Some((_, Err(e))) => e.into(),
         None => "it isn't valid Unicode".into(),
     };
@@ -122,6 +129,22 @@ fn filter(verbose: u8, rust_log: Option<&OsStr>) -> (String, Option<Report>) {
         source,
     };
     (DEFAULT.to_owned(), Some(warning.into()))
+}
+
+/// `text`, with the crate's name in each directive whose target is the program's name, so
+/// `RUST_LOG=vscode-worktrees=debug` works too.
+fn with_crate_name(text: &str) -> String {
+    text.split(',')
+        .map(
+            |directive| match directive.strip_prefix(env!("CARGO_PKG_NAME")) {
+                Some(rest) if rest.is_empty() || rest.starts_with(['=', ':', '[']) => {
+                    format!("{}{rest}", env!("CARGO_CRATE_NAME"))
+                }
+                _ => directive.to_owned(),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Runs something, and also returns everything it logged on this thread.
@@ -208,6 +231,27 @@ mod tests {
             assert!(warning.is_none(), "{verbose} {rust_log:?}: {warning:?}");
         }
         assert_invalid(OsStr::new("!!!"));
+    }
+
+    #[test]
+    fn rust_log_can_name_the_program() {
+        for (rust_log, expected) in [
+            ("vscode-worktrees", "vscode_worktrees"),
+            ("vscode-worktrees=debug", "vscode_worktrees=debug"),
+            (
+                "gix=info,vscode-worktrees::workspace=trace",
+                "gix=info,vscode_worktrees::workspace=trace",
+            ),
+            (
+                "vscode-worktrees[sync]=debug",
+                "vscode_worktrees[sync]=debug",
+            ),
+            ("vscode-worktreesx=debug", "vscode-worktreesx=debug"),
+            ("gix::vscode-worktrees=info", "gix::vscode-worktrees=info"),
+        ] {
+            let (filter, _) = filter(0, Some(OsStr::new(rust_log)));
+            assert_eq!(filter, expected, "{rust_log}");
+        }
     }
 
     #[cfg(unix)]
