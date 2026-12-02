@@ -34,8 +34,15 @@ jobs:
           mise_env: ci
           # mise.lock holds the exact tool versions, so other edits to mise.toml keep the cache.
           cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.lock') }}"
+          # Only main saves. Other branches and pull requests restore main's caches, and their own
+          # would only be visible to themselves.
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install
       # The cargo registry and target/.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Built dependencies are still worth keeping when a test fails.
+          cache-on-failure: true
       - run: mise run test -- --max-fail 10
