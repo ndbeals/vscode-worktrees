@@ -109,7 +109,8 @@ Two other sources were ruled out:
 if there's none. It never reads VS Code's windows, so it decides whatever is open, and the choice
 table below only applies without `-w`. Names follow the disk's case rules, so `MINE` finds
 `mine.code-workspace` on Windows and macOS but not on most Linux disks. A folder with that name
-makes creating fail, and nothing is overwritten.
+makes creating fail, and nothing is overwritten. A value with a folder, or an absolute path, names
+an existing file anywhere; it's an error if there's none, because new files need a plain name.
 
 ### Where it runs
 

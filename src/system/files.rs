@@ -1,22 +1,49 @@
 //! Safely replacing and creating files. A write never leaves a file partly written.
 
 use std::io::{self, Write};
-use std::{fs, path::Path};
+use std::time::{Duration, Instant};
+use std::{fs, path::Path, thread};
 
 use tempfile::{Builder, NamedTempFile};
+use tracing::trace;
+
+/// How long `replace` keeps trying while another program has the file open. Windows won't replace an
+/// open file, even one that's only being read, and editors and virus scanners often open files for a
+/// moment.
+const IN_USE_WAIT: Duration = Duration::from_secs(1);
+const IN_USE_RETRY: Duration = Duration::from_millis(50);
 
 /// Replaces an existing file's contents. If `file` is a symlink, this updates the file it points to.
 ///
 /// On Unix, it keeps the file's permission bits. On Windows, the file gets its folder's access rules
 /// (its ACL), and loses any of its own and attributes such as Hidden. Keeping them needs either
 /// `unsafe` code or `ReplaceFile`, which can fail with the file missing.
+///
+/// If another program has the file open, this tries again for up to `IN_USE_WAIT`.
 pub fn replace(file: &Path, contents: &[u8]) -> io::Result<()> {
     let file = fs::canonicalize(file)?;
-    let temp = write_beside(&file, contents, &mut Builder::new())?;
+    let mut temp = write_beside(&file, contents, &mut Builder::new())?;
     temp.as_file()
         .set_permissions(fs::metadata(&file)?.permissions())?;
-    temp.persist(&file)?;
-    Ok(())
+    let deadline = Instant::now() + IN_USE_WAIT;
+    loop {
+        match temp.persist(&file) {
+            Ok(_) => return Ok(()),
+            Err(failed) if is_in_use(&failed.error) && Instant::now() < deadline => {
+                trace!(file = %file.display(), "file is in use, trying again");
+                temp = failed.file;
+                thread::sleep(IN_USE_RETRY);
+            }
+            // Dropping the temporary file deletes it.
+            Err(failed) => return Err(failed.error),
+        }
+    }
+}
+
+/// Whether `error` can mean that another program has the file open: Windows' access denied, sharing
+/// violation and lock violation errors.
+fn is_in_use(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// Creates a file. Gives `AlreadyExists` instead of overwriting one.
@@ -86,6 +113,43 @@ mod tests {
             fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o640
         );
+    }
+
+    /// Another program reads the file for a moment, as VS Code does.
+    #[cfg(windows)]
+    #[test]
+    fn replacing_waits_briefly_for_another_program_to_close_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.code-workspace");
+        fs::write(&file, "old").unwrap();
+        let reader = fs::File::open(&file).unwrap();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(reader);
+        });
+        let replaced = replace(&file, b"new");
+        closer.join().unwrap();
+        replaced.unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacing_gives_up_after_a_second_if_the_file_stays_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.code-workspace");
+        fs::write(&file, "old").unwrap();
+        let _reader = fs::File::open(&file).unwrap();
+        let started = std::time::Instant::now();
+        assert!(replace(&file, b"new").is_err());
+        let waited = started.elapsed();
+        assert!(
+            waited.as_millis() >= 900 && waited.as_secs() < 5,
+            "{waited:?}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[cfg(windows)]

@@ -289,11 +289,16 @@ fn answers_completion_requests() {
     assert_eq!((code, err.as_str()), (Some(0), ""));
     assert!(out.starts_with("sync\tSync once (default)"), "{out}");
 
-    // The marker that asks the shell to complete files has to keep its control character.
-    let args = ["__complete_word__", "--shell", "fish", "--line", "vscode-worktrees -w "];
-    let (code, out, _) = vscode_worktrees(&repo, &repo.base, &args);
-    assert_eq!(code, Some(0));
-    assert!(out.contains("\x01files"), "{out:?}");
+    // The marker that asks the shell for workspace files has to keep its control character.
+    for line in ["vscode-worktrees -w ", "vscode-worktrees --workspace ", "vscode-worktrees sync -w sub/"] {
+        let args = ["__complete_word__", "--shell", "fish", "--line", line];
+        let (code, out, _) = vscode_worktrees(&repo, &repo.base, &args);
+        assert_eq!(code, Some(0), "{line}");
+        assert!(
+            out.contains("\x01extensions\tcode-workspace"),
+            "{line}: {out:?}"
+        );
+    }
 }
 
 #[test]

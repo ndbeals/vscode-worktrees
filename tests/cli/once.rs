@@ -140,6 +140,57 @@ fn git_ignores_a_new_file_without_changing_gitignore(
     );
 }
 
+#[rstest]
+fn a_path_flag_uses_that_existing_file(#[values("sub/x.code-workspace", "sub/x")] flag: &str) {
+    let repo = TestRepo::new();
+    let file = repo.root.join("sub/x.code-workspace");
+    fs::create_dir(repo.root.join("sub")).unwrap();
+    fs::write(&file, r#"{"folders": [{"path": ".."}]}"#).unwrap();
+    let path = listed_path(&repo, &repo.add_worktree("wt", "wt"));
+
+    let events = run_once(&repo, &["-w", flag]);
+    let [using] = &named(&events, "using")[..] else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(using["reason"], "named", "{events:#?}");
+    let chosen = using["file"].as_str().unwrap();
+    assert!(chosen.ends_with("x.code-workspace"), "{events:#?}");
+    let [added] = &named(&events, "added")[..] else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(added["path"], path.as_str(), "{events:#?}");
+    assert!(workspace_files(&repo.root).is_empty());
+}
+
+#[rstest]
+fn a_path_flag_can_name_a_file_outside_the_repo(#[values(false, true)] absolute: bool) {
+    let repo = TestRepo::new();
+    let file = repo.base.join("elsewhere/x.code-workspace");
+    fs::create_dir(repo.base.join("elsewhere")).unwrap();
+    fs::write(&file, r#"{"folders": [{"path": "../main"}]}"#).unwrap();
+    let path = listed_path(&repo, &repo.add_worktree("wt", "wt"));
+    let flag = match absolute {
+        true => file.to_str().unwrap().to_owned(),
+        false => "../elsewhere/x".to_owned(),
+    };
+
+    let events = run_once(&repo, &["-w", &flag]);
+    let [using] = &named(&events, "using")[..] else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(using["reason"], "named", "{events:#?}");
+    let [added] = &named(&events, "added")[..] else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(added["path"], path.as_str(), "{events:#?}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains(&Value::from(path.as_str()).to_string()),
+        "{text}"
+    );
+    assert!(workspace_files(&repo.root).is_empty());
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Once,

@@ -65,7 +65,12 @@ Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` 
 - Syncing must run from the top of a checkout. It uses the workspace file VS Code has open for that
   folder, then the only one there, or creates one. If it can't tell which to use, it stops with an
   error. Linked worktree roots have no special handling yet.
-- `-w` chooses the file with that name in the top folder, or creates it. It's checked before any VS Code code and never uses it, and names follow the disk's case rules. VS Code's windows only matter without `-w`.
+- `-w` chooses the file with that name in the top folder, or creates it. It's checked before any
+  VS Code code and never uses it, and names follow the disk's case rules. One leading `./`, or `.\`
+  on Windows, is allowed, because tab completion adds it. A value with a folder, or an absolute
+  path, names an existing file anywhere; it's an error if there's none, because new files need a
+  plain name. VS Code's windows only matter without `-w`. Its completion suggests
+  `*.code-workspace` files and folders (`value_hint` with `extensions`); the shell does the listing.
 - VS Code's window list comes from its `storage.json`, which can be out of date. It only counts if
   VS Code is running.
 - Watch mode syncs soon after git's shared data shows a worktree being added, moved or removed, or
@@ -92,7 +97,8 @@ Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` 
 - The file is JSONC. Edit it through `jsonc-parser`'s CST so comments, formatting and settings
   survive; never parse and re-serialize it. A one-line entry is marked through its raw `path` value,
   because `append` would spread it over several lines.
-- Files are replaced in one step, so a write never leaves one partly written. Symlinks and Unix
+- Files are replaced in one step, so a write never leaves one partly written. Windows won't replace a
+  file that another program has open, so `replace` keeps trying for up to a second. Symlinks and Unix
   permission bits are kept. Known limit: on Windows, a file's own access rules (ACL) and attributes
   such as Hidden are lost.
 - Compare paths with `Place`, which handles case, slashes and links. Never write canonical paths.

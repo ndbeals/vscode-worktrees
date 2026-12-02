@@ -1,6 +1,6 @@
 //! Choosing the workspace file.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
@@ -55,6 +55,12 @@ enum ChooseError {
         )
     )]
     SeveralFound { files: String },
+    #[error("the -w file {} doesn't exist", .path.display())]
+    #[diagnostic(
+        code(vscode_worktrees::choose::no_file),
+        help("a new file needs a plain name, without a folder")
+    )]
+    NoFile { path: PathBuf },
     #[error("couldn't read {}", .path.display())]
     #[diagnostic(code(vscode_worktrees::choose::unreadable))]
     Unreadable { path: PathBuf, source: io::Error },
@@ -164,6 +170,28 @@ pub fn choose_named(root: &Path, name: &str) -> Result<Selection> {
         },
     };
     debug!(root = %root.display(), name, ?choice, "chose workspace file");
+    Ok(Selection {
+        choice,
+        folder_open: false,
+    })
+}
+
+/// Chooses the existing file that a `-w` path names, without reading VS Code's windows.
+pub fn choose_path(root: &Path, path: &Path) -> Result<Selection> {
+    // Without `.` folders and with native slashes, so messages show it tidily. `..` is kept, so
+    // it isn't canonical.
+    let file: PathBuf = root
+        .join(path)
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect();
+    let choice = match fs::metadata(&file) {
+        Ok(metadata) if metadata.is_file() => Choice::Named(file),
+        Ok(_) => return Err(ChooseError::NoFile { path: file }.into()),
+        Err(e) if is_missing(&e) => return Err(ChooseError::NoFile { path: file }.into()),
+        Err(source) => return Err(ChooseError::Unreadable { path: file, source }.into()),
+    };
+    debug!(root = %root.display(), path = %path.display(), ?choice, "chose workspace file");
     Ok(Selection {
         choice,
         folder_open: false,
@@ -386,6 +414,71 @@ mod tests {
         let link = s.root.join("b.code-workspace");
         std::os::unix::fs::symlink(target, &link).unwrap();
         assert_eq!(named(&s, "b"), Choice::Named(link));
+    }
+
+    #[test]
+    fn a_path_uses_that_existing_file() {
+        let s = Setup::new();
+        s.file("root/sub/x.code-workspace", "..");
+        s.file("root/other dir/f.code-workspace", "..");
+        let elsewhere = s.file("elsewhere/y.code-workspace", "../root");
+        for path in [
+            "sub/x.code-workspace",
+            "other dir/f.code-workspace",
+            "../elsewhere/y.code-workspace",
+        ] {
+            let selection = choose_path(&s.root, Path::new(path)).unwrap();
+            assert_eq!(selection.choice, Choice::Named(s.root.join(path)), "{path}");
+            assert!(!selection.folder_open);
+        }
+        let selection = choose_path(&s.root, &elsewhere).unwrap();
+        assert_eq!(selection.choice, Choice::Named(elsewhere));
+    }
+
+    #[test]
+    fn a_path_is_kept_without_dot_folders_and_with_native_slashes() {
+        let s = Setup::new();
+        s.file("root/sub/x.code-workspace", "..");
+        let selection = choose_path(&s.root, Path::new("./sub/./x.code-workspace")).unwrap();
+        let Choice::Named(file) = selection.choice else {
+            panic!("{:?}", selection.choice);
+        };
+        // `PathBuf`'s `==` ignores these differences, so compare the text.
+        let expected = s.root.join("sub").join("x.code-workspace");
+        assert_eq!(file.as_os_str(), expected.as_os_str());
+        let up = choose_path(&s.root, Path::new("sub/../sub/x.code-workspace")).unwrap();
+        let expected = s
+            .root
+            .join("sub")
+            .join("..")
+            .join("sub")
+            .join("x.code-workspace");
+        assert_eq!(up.choice, Choice::Named(expected.clone()));
+        let Choice::Named(file) = up.choice else {
+            unreachable!()
+        };
+        assert_eq!(
+            file.as_os_str(),
+            expected.as_os_str(),
+            "`..` is kept, not resolved"
+        );
+    }
+
+    #[test]
+    fn a_missing_path_or_a_folder_is_an_error() {
+        let s = Setup::new();
+        fs::create_dir_all(s.root.join("sub/d.code-workspace")).unwrap();
+        for path in ["sub/none.code-workspace", "sub/d.code-workspace"] {
+            let error = value(&*choose_path(&s.root, Path::new(path)).unwrap_err());
+            assert_eq!(error["code"], "vscode_worktrees::choose::no_file", "{path}");
+            let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+            assert!(error["message"].as_str().unwrap().contains(name), "{path}");
+            assert!(
+                error["help"].as_str().unwrap().contains("plain name"),
+                "{path}"
+            );
+        }
+        assert!(!s.root.join("sub/none.code-workspace").exists());
     }
 
     #[test]

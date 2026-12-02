@@ -12,10 +12,10 @@ use crate::system::repo::check_root;
 use crate::system::vscode::VsCode;
 use crate::ui::event::{Event, Reason};
 use crate::ui::output;
-use crate::workspace::choose::{Choice, Selection, choose, choose_named};
+use crate::workspace::choose::{Choice, Selection, choose, choose_named, choose_path};
 use crate::workspace::create::create;
 use crate::workspace::folders::Synced;
-use crate::workspace::name::{flag_name, generate};
+use crate::workspace::name::{Flag, generate, parse_flag};
 use crate::workspace::sync::Target;
 
 #[derive(Debug, Error, Diagnostic)]
@@ -39,8 +39,9 @@ pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Targe
     let Selection {
         choice,
         folder_open,
-    } = match flag.map(flag_name).transpose()? {
-        Some(name) => choose_named(root, name)?,
+    } = match flag.map(parse_flag).transpose()? {
+        Some(Flag::Name(name)) => choose_named(root, name)?,
+        Some(Flag::Path(path)) => choose_path(root, &path)?,
         None => choose(root, vscode)?,
     };
 
@@ -212,7 +213,7 @@ mod tests {
 
         let before = [&a, &b].map(|file| fs::read(file).unwrap());
         let vscode = fake(&repo.base.join("data"), &windows);
-        let error = output::capture(|| prepare(&repo.root, Some("a/b"), &vscode)).0;
+        let error = output::capture(|| prepare(&repo.root, Some("a/"), &vscode)).0;
         let error = crate::ui::report::value(&*error.unwrap_err());
         assert_eq!(error["code"], "vscode_worktrees::name::invalid");
         assert_eq!(before, [&a, &b].map(|file| fs::read(file).unwrap()));

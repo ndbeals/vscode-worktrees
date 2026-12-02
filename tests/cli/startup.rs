@@ -210,6 +210,21 @@ fn a_name_can_have_its_extension(#[values(Mode::Once, Mode::Watch)] mode: Mode) 
     assert_starts(&repo, flag, mode, chosen, &[]).assert_no_reports();
 }
 
+/// Tab completion adds `./`, or `.\` on Windows.
+#[rstest]
+fn a_name_can_start_with_the_current_folder(#[values(Mode::Once, Mode::Watch)] mode: Mode) {
+    let mut flags = vec!["./first.code-workspace", "./first"];
+    if cfg!(windows) {
+        flags.push(r".\first.code-workspace");
+    }
+    for flag in flags {
+        let repo = TestRepo::new();
+        write_existing(&repo, "first");
+        let chosen = ("first", Some("named"));
+        assert_starts(&repo, Some(flag), mode, chosen, &[]).assert_no_reports();
+    }
+}
+
 #[rstest]
 fn a_name_follows_the_disks_case_rules(#[values(Mode::Once, Mode::Watch)] mode: Mode) {
     let repo = TestRepo::new();
@@ -225,9 +240,11 @@ fn a_name_follows_the_disks_case_rules(#[values(Mode::Once, Mode::Watch)] mode: 
 #[rstest]
 fn an_invalid_name_changes_nothing(
     #[values(0, 1, 2)] files: usize,
-    #[values("", "a/b")] name: &str,
+    #[values(("", "vscode_worktrees::name::invalid"), ("a/", "vscode_worktrees::name::invalid"), ("a/b", "vscode_worktrees::choose::no_file"))]
+    bad: (&str, &str),
     #[values(Mode::Once, Mode::Watch)] mode: Mode,
 ) {
+    let (name, code) = bad;
     let repo = TestRepo::new();
     for name in &["first", "second"][..files] {
         write_existing(&repo, name);
@@ -235,7 +252,7 @@ fn an_invalid_name_changes_nothing(
     // Git's template might not have this file.
     let exclude = || fs::read(repo.root.join(".git/info/exclude")).ok();
     let before = exclude();
-    assert_fails(&repo, &repo.root, Some(name), mode, "vscode_worktrees::name::invalid");
+    assert_fails(&repo, &repo.root, Some(name), mode, code);
     assert_eq!(exclude(), before);
 }
 

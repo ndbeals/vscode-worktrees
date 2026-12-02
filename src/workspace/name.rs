@@ -171,14 +171,51 @@ pub fn first_name(providers: &[&dyn NameProvider]) -> Option<String> {
     })
 }
 
-/// The `-w` value without its extension, or an error if it can't be a filename.
+/// The `-w` value without its extension, or an error if it can't be a filename. One leading `./`,
+/// or `.\` on Windows, is allowed, because tab completion adds it.
 pub fn flag_name(flag: &str) -> Result<&str> {
-    let name = without_extension(flag);
+    let here = flag.strip_prefix("./");
+    let here = here.or_else(|| flag.strip_prefix(r".\").filter(|_| cfg!(windows)));
+    let name = without_extension(here.unwrap_or(flag));
     if is_valid(name) {
         Ok(name)
     } else {
         Err(NameError::InvalidFlag(name.to_owned()).into())
     }
+}
+
+/// What the `-w` value names.
+#[derive(Debug, PartialEq)]
+pub enum Flag<'a> {
+    /// A file directly in the root, without its extension. It's created if it's missing.
+    Name(&'a str),
+    /// An existing file, named by a path, as typed, with its extension.
+    Path(PathBuf),
+}
+
+/// Whether the `-w` value is a name or a path. A value with a folder, or an absolute path, names an
+/// existing file, because a new file needs a plain name.
+pub fn parse_flag(flag: &str) -> Result<Flag<'_>> {
+    let error = match flag_name(flag) {
+        Ok(name) => return Ok(Flag::Name(name)),
+        Err(error) => error,
+    };
+    // The text after the last separator must be the name, because `Path` hides a trailing `/` or
+    // `/.`, and then `sub/` or `sub/x/.` would name the wrong file.
+    let separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let name = flag.rsplit(separator).next().unwrap_or_default();
+    let has_folder = Path::new(flag)
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty());
+    if !has_folder || !is_valid(without_extension(name)) {
+        return Err(error);
+    }
+    let file = if flag.ends_with(".code-workspace") {
+        flag.to_owned()
+    } else {
+        format!("{flag}.code-workspace")
+    };
+    Ok(Flag::Path(file.into()))
 }
 
 /// Generates the new workspace file's name, without its extension. `flag` is the `-w` value.
@@ -352,6 +389,55 @@ mod tests {
             assert_eq!(error["code"], "vscode_worktrees::name::invalid");
             assert!(error["message"].as_str().unwrap().contains("-w"));
             assert!(error["help"].as_str().unwrap().contains("-w"));
+        }
+    }
+
+    #[test]
+    fn a_flag_can_start_with_the_current_folder() {
+        let mut valid = vec!["./mine", "./mine.code-workspace"];
+        if cfg!(windows) {
+            valid.extend([r".\mine", r".\mine.code-workspace"]);
+        }
+        for flag in valid {
+            assert_eq!(flag_name(flag).unwrap(), "mine", "{flag}");
+        }
+        // Only one leading folder, and only the current one.
+        for flag in ["././mine", "../mine", "./", "./sub/mine", r".\sub\mine"] {
+            let error = value(&*flag_name(flag).expect_err(flag));
+            assert_eq!(error["code"], "vscode_worktrees::name::invalid", "{flag}");
+        }
+        if !cfg!(windows) {
+            assert!(flag_name(r".\mine").is_err());
+        }
+    }
+
+    #[test]
+    fn a_flag_with_a_folder_is_a_path() {
+        let path = |p: &str| Flag::Path(PathBuf::from(p));
+        let mut cases = vec![
+            ("mine", Flag::Name("mine")),
+            ("./mine.code-workspace", Flag::Name("mine")),
+            ("sub/mine", path("sub/mine.code-workspace")),
+            ("../x.code-workspace", path("../x.code-workspace")),
+            ("./sub/mine", path("./sub/mine.code-workspace")),
+            ("././mine", path("././mine.code-workspace")),
+            ("my dir/x", path("my dir/x.code-workspace")),
+        ];
+        if cfg!(windows) {
+            cases.push((r".\sub\mine", path(r".\sub\mine.code-workspace")));
+        }
+        for (flag, expected) in cases {
+            assert_eq!(parse_flag(flag).unwrap(), expected, "{flag}");
+        }
+        let mut invalid = vec!["", "./", "sub/", "sub/..", "sub/x/.", "a\nb", "sub/a\nb"];
+        if cfg!(windows) {
+            invalid.extend([r"sub\", r"sub\x\."]);
+        } else {
+            invalid.push(r"a\b");
+        }
+        for flag in invalid {
+            let error = value(&*parse_flag(flag).expect_err(flag));
+            assert_eq!(error["code"], "vscode_worktrees::name::invalid", "{flag}");
         }
     }
 

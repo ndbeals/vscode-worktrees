@@ -12,7 +12,13 @@ use crate::ui::flags::OutputFlags;
 #[usage(bin = "vscode-worktrees", version, completion, unknown_flags = "error")]
 pub struct Cli {
     /// Workspace file to use, or to create if there's no match
-    #[usage(short = 'w', long, global)]
+    #[usage(
+        short = 'w',
+        long,
+        global,
+        value_hint = usage_rs::ValueHint::FilePath,
+        extensions("code-workspace")
+    )]
     pub workspace: Option<String>,
     #[usage(flatten)]
     pub output: OutputFlags,

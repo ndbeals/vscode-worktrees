@@ -103,7 +103,8 @@ Linux and macOS keep using `kill -INT`. On Windows:
 
 Without `-w`, choosing a file works as it does today. With it, after checking that this is the top of
 a checkout, `vscode-worktrees` doesn't read VS Code's data at all. It only looks at the workspace files directly
-in the root:
+in the root. (A later change also lets a `-w` path name an existing file in any folder; see
+`2026-12-01-workspace-flag-existing-files-design.md`.)
 
 | Files in the root | `-w` matches one | `-w` doesn't match |
 |---|---|---|
@@ -113,7 +114,8 @@ in the root:
 
 - It works the same in both modes. A file that VS Code has open never changes the result, even if
   several are open or it's stored elsewhere.
-- As today, `.code-workspace` is optional in the value. **(call)** An exact match wins. Otherwise, a
+- As today, `.code-workspace` is optional in the value. **Added after the review, at the user's
+  request:** one leading `./`, or `.\` on Windows, is allowed, because tab completion adds it. **(call)** An exact match wins. Otherwise, a
   name matches if the disk treats it as the same file. Windows and macOS disks usually ignore case,
   and Linux ones usually don't. `vscode-worktrees` uses the name as it's written on disk. With today's
   Windows-only rule, `-w MINE` on most Macs would neither match `mine.code-workspace` nor be able to
