@@ -63,7 +63,7 @@ pub trait NameProvider {
     }
 }
 
-/// The `-w` value. `generate` checks that it's valid.
+/// The `-w` value. `flag_name` checks that it's valid.
 pub struct CliFlag {
     pub name: Option<String>,
 }
@@ -171,13 +171,20 @@ pub fn first_name(providers: &[&dyn NameProvider]) -> Option<String> {
     })
 }
 
+/// The `-w` value without its extension, or an error if it can't be a filename.
+pub fn flag_name(flag: &str) -> Result<&str> {
+    let name = without_extension(flag);
+    if is_valid(name) {
+        Ok(name)
+    } else {
+        Err(NameError::InvalidFlag(name.to_owned()).into())
+    }
+}
+
 /// Generates the new workspace file's name, without its extension. `flag` is the `-w` value.
 pub fn generate(root: &Path, flag: Option<&str>) -> Result<String> {
     // Check this first, so an invalid name is an error instead of moving on to the next provider.
-    let flag = flag.map(without_extension);
-    if let Some(name) = flag.filter(|name| !is_valid(name)) {
-        return Err(NameError::InvalidFlag(name.to_owned()).into());
-    }
+    let flag = flag.map(flag_name).transpose()?;
     let flag = CliFlag {
         name: flag.map(str::to_owned),
     };

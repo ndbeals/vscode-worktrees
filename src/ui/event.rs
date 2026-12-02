@@ -20,6 +20,8 @@ const RESET: &str = "\x1b[0m";
 pub enum Reason {
     Open,
     Only,
+    /// Chosen with `-w`.
+    Named,
 }
 
 /// Why an entry was removed.
@@ -62,16 +64,13 @@ pub enum Event {
     Created {
         name: String,
         file: PathBuf,
+        /// Whether `-w` gave the name.
+        named: bool,
     },
     /// The user needs to open `file`. `folder_open` is whether the root is open without it.
     Open {
         file: PathBuf,
         folder_open: bool,
-    },
-    /// `flag` is the `-w` value, and `name` is the file being used instead.
-    FlagIgnored {
-        flag: String,
-        name: String,
     },
     Added {
         entry: Entry,
@@ -136,11 +135,17 @@ impl Event {
                 let why = match reason {
                     Reason::Open => "open in VS Code",
                     Reason::Only => "only one here, none found open",
+                    Reason::Named => "chosen with -w",
                 };
                 format!("{name} ({why})")
             }
-            Event::Created { name, .. } => {
-                format!("{name} (none found here or open)")
+            Event::Created { name, named, .. } => {
+                let why = if *named {
+                    "named with -w"
+                } else {
+                    "none found here or open"
+                };
+                format!("{name} ({why})")
             }
             Event::Open { file, folder_open } => {
                 let without = if *folder_open {
@@ -149,9 +154,6 @@ impl Event {
                     ""
                 };
                 format!("{} in VS Code to see worktrees{without}", file.display())
-            }
-            Event::FlagIgnored { flag, name } => {
-                format!("-w {flag} (new files only, using {name})")
             }
             Event::Added { entry } => format!("{entry} (wasn't listed)"),
             Event::Marked { entry } => format!("{entry} (managed until worktree is gone)"),
@@ -202,7 +204,6 @@ impl Event {
             Event::UpToDate { .. } => ("checked", CYAN),
             Event::Stopped => ("stopped", CYAN),
             Event::Removed { .. } => ("removed", YELLOW),
-            Event::FlagIgnored { .. } => ("ignored", YELLOW),
         };
         format!("{color}{word:<COLUMN$}{RESET} {}", self.message())
     }
@@ -230,7 +231,6 @@ impl Event {
                 folder_open: Some(*folder_open),
                 ..event("open")
             },
-            Event::FlagIgnored { .. } => event("flag_ignored"),
             Event::Added { entry } => EventJson {
                 path: Some(&entry.path),
                 ..event("added")
@@ -279,17 +279,14 @@ mod tests {
             file: FILE.into(),
             reason,
         };
-        let created = Event::Created {
+        let created = |named| Event::Created {
             name: name(),
             file: FILE.into(),
+            named,
         };
         let open = |folder_open| Event::Open {
             file: FILE.into(),
             folder_open,
-        };
-        let ignored = Event::FlagIgnored {
-            flag: "mine".to_owned(),
-            name: name(),
         };
         let entry = |branch: Option<&str>| Entry {
             path: "../x".to_owned(),
@@ -331,8 +328,18 @@ mod tests {
                 json!({ "event": "using", "file": FILE, "reason": "only" }),
             ),
             (
-                created,
+                using(Reason::Named),
+                "a.code-workspace (chosen with -w)",
+                json!({ "event": "using", "file": FILE, "reason": "named" }),
+            ),
+            (
+                created(false),
                 "a.code-workspace (none found here or open)",
+                json!({ "event": "created", "file": FILE }),
+            ),
+            (
+                created(true),
+                "a.code-workspace (named with -w)",
                 json!({ "event": "created", "file": FILE }),
             ),
             (
@@ -344,11 +351,6 @@ mod tests {
                 open(true),
                 r"..\a.code-workspace in VS Code to see worktrees (folder open without it)",
                 json!({ "event": "open", "file": FILE, "folder_open": true }),
-            ),
-            (
-                ignored,
-                "-w mine (new files only, using a.code-workspace)",
-                json!({ "event": "flag_ignored" }),
             ),
             (
                 added(Some("fix/x")),

@@ -7,10 +7,10 @@ truth: update it when conventions change or emerge, and prefer it over private m
 
 `vscode-worktrees`, a small command-line tool that finds or creates the VS Code `.code-workspace` file for the
 repo it's run in, then syncs the repo's git worktrees into the file's `folders`, so they all show in
-the Explorer. It does this once (`vscode-worktrees` or `vscode-worktrees sync`), or whenever worktrees change and every 30
-seconds (`vscode-worktrees watch`).
+the Explorer. It does this once (`vscode-worktrees` or `vscode-worktrees sync`), or whenever worktrees change and on a timer, 30
+seconds by default (`vscode-worktrees watch`).
 
-Flags, before or after the subcommand: `-w` names a new file, `--json` is for programs that call
+Flags, before or after the subcommand: `-w` chooses or creates a file, `--json` is for programs that call
 `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides normal output, and
 `--color`/`--no-color` override the automatic choice.
 
@@ -42,7 +42,14 @@ Flags, before or after the subcommand: `-w` names a new file, `--json` is for pr
 | `src/system/paths.rs` | `Place`: comparing and writing paths |
 | `src/system/files.rs` | safely replacing and creating files |
 | `tests/common/mod.rs` | test repos and folder links, shared with the unit tests |
-| `tests/cli.rs` | tests that run the built program |
+| `tests/cli/main.rs` | tests that run the built program, and their list of modules |
+| `tests/cli/program.rs` | running `vscode-worktrees`, and reading its output |
+| `tests/cli/ctrl_c.rs` | pressing Ctrl+C on each system, and its tests |
+| `tests/cli/watching.rs` | running `vscode-worktrees` in the background, with time limits |
+| `tests/cli/workspace.rs` | making and checking workspace files, and deleting worktrees |
+| `tests/cli/startup.rs` | tests of starting up |
+| `tests/cli/once.rs` | tests of one-off runs and existing files |
+| `tests/cli/watch.rs` | tests of watch mode |
 
 - `ui` is what the user types and sees, `workspace` is the workspace file, and `system` is git, VS
   Code and the disk. Outside tests, `ui` uses neither of the others, `system` only uses `ui`, and
@@ -58,11 +65,14 @@ Flags, before or after the subcommand: `-w` names a new file, `--json` is for pr
 - Syncing must run from the top of a checkout. It uses the workspace file VS Code has open for that
   folder, then the only one there, or creates one. If it can't tell which to use, it stops with an
   error. Linked worktree roots have no special handling yet.
+- `-w` chooses the file with that name in the top folder, or creates it. It's checked before any VS Code code and never uses it, and names follow the disk's case rules. VS Code's windows only matter without `-w`.
 - VS Code's window list comes from its `storage.json`, which can be out of date. It only counts if
   VS Code is running.
 - Watch mode syncs soon after git's shared data shows a worktree being added, moved or removed, or
-  its `config` changes. It also syncs every 30 seconds, because deleting a worktree's folder by hand
-  doesn't change git's data. File events only decide when to sync. They're not a way to find
+  its `config` changes. It also syncs on a timer, because deleting a worktree's folder by hand
+  doesn't change git's data. The timer is 30 seconds, or `watch --interval <SECONDS>` (whole
+  seconds, 1 or more; only after `watch`). It changes nothing else, such as the settle and recheck
+  waits. File events only decide when to sync. They're not a way to find
   worktrees.
 - Start a new file watcher before each sync, so every change is seen by one of them. Git deletes
   `.git/worktrees` with the last worktree, which ends any watch on it. Wait a moment after a change,
@@ -113,6 +123,27 @@ Flags, before or after the subcommand: `-w` names a new file, `--json` is for pr
   changes a decision.
 - Tests never use real VS Code data or real workspace files. Running `vscode-worktrees` in a real repo changes
   its files, so try it in a temporary one.
+- Tests get the paths of worktrees outside the repo from git, with `listed_path`. Don't build them
+  from the temporary folder's path, because it can be written in two ways: `/var` and
+  `/private/var` on macOS, or short and long names on Windows.
+- Tests run `vscode-worktrees` in the background with `Running`, or `Watching` for watch mode with JSON. Make
+  the `TestRepo` first, so `vscode-worktrees` is stopped before its repo is deleted. Every wait has the same
+  60-second limit, `LIMIT`.
+- Tests press Ctrl+C with `press_ctrl_c`. Linux and macOS send `SIGINT`. On Windows, the test
+  program runs itself again as a helper, which leaves its own console, attaches to `vscode-worktrees`' and
+  sends it a real Ctrl+C. It sends nothing if an earlier step fails. Never replace it with
+  Ctrl+Break, which would stop `vscode-worktrees` even if it ignored Ctrl+C.
+- On Windows, each `vscode-worktrees` that `Running` starts has its own hidden console, because Ctrl+C goes to
+  every process in a console. Otherwise, it could also stop the tests and whatever runs them. New
+  processes inherit whether Ctrl+C is ignored, so `prepare` turns it back on before starting one.
+  Only the test that checks an ignored Ctrl+C uses `CREATE_NEW_PROCESS_GROUP`, which turns it off.
+  `unsafe` code only goes in `tests/cli/ctrl_c.rs`.
+- Watch tests of git changes use `--interval 3600`, so the timer can't hide broken change detection.
+  Use `--interval 1` only for deleting a worktree by hand, or changing only the workspace file,
+  while `vscode-worktrees` runs.
+- Before changing anything in a watch test, wait for the first sync's `sync finished` log, as
+  `Watching::start` does. `open` is sent before the file watcher starts, so it's too early. Tests
+  wait for no other log, and in the tests, its text is only in `tests/cli/watching.rs`.
 
 ## Errors
 
@@ -176,8 +207,9 @@ Developed and used on Windows. Keep the habits below so it works on Linux and ma
 
 ## Priorities
 
-Fast local iteration until there are usable builds. Quality gates (CI, cargo-deny, hooks, strict
-lints) come later, driven by real usage. Lints warn; warnings never fail a build. The exceptions
+Fast local iteration until there are usable builds. CI (`.github/workflows/test.yml`) runs the
+tests on Windows, Linux and macOS. Its other checks (cargo-deny, hooks, strict lints) come later,
+driven by real usage. Lints warn; warnings never fail a build. The exceptions
 are `unsafe` code, which fails any build, and Clippy's `correctness` lints, which fail
 `mise run lint`.
 

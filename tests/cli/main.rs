@@ -1,91 +1,26 @@
 //! Tests that run the built program.
 
+#[path = "../common/mod.rs"]
 mod common;
+mod ctrl_c;
+mod once;
+mod program;
+mod startup;
+mod watch;
+mod watching;
+mod workspace;
 
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
 #[cfg(unix)]
-use std::process::Child;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::process::Stdio;
 
 use common::{TestRepo, git};
+#[cfg(unix)]
+use program::isolated;
+use program::{command, json_lines, run, without_times, vscode_worktrees};
 use serde_json::{Value, json};
-
-/// `vscode-worktrees`, with VS Code's data folder pointed at an empty place, and without any variables that
-/// change its output.
-fn command(repo: &TestRepo, dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vscode-worktrees"));
-    command.args(args);
-    isolated(command, repo, dir)
-}
-
-fn isolated(mut command: Command, repo: &TestRepo, dir: &Path) -> Command {
-    command.current_dir(dir);
-    for name in ["APPDATA", "HOME", "XDG_CONFIG_HOME"] {
-        command.env(name, repo.base.join("no-vscode"));
-    }
-    for name in [
-        "RUST_LOG",
-        "RUST_BACKTRACE",
-        "RUST_LIB_BACKTRACE",
-        "NO_COLOR",
-        "CLICOLOR",
-        "CLICOLOR_FORCE",
-        "FORCE_COLOR",
-        "NO_GRAPHICS",
-    ] {
-        command.env_remove(name);
-    }
-    command
-}
-
-fn vscode_worktrees(repo: &TestRepo, dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    run(&mut command(repo, dir, args))
-}
-
-fn run(command: &mut Command) -> (Option<i32>, String, String) {
-    let output = command.output().unwrap();
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    (
-        output.status.code(),
-        text(output.stdout),
-        text(output.stderr),
-    )
-}
-
-/// Removes each text event's timestamp. Fails if one doesn't have it.
-fn without_times(out: &str) -> String {
-    let event = |line: &str| {
-        let (time, event) = line.split_once(' ').unwrap();
-        assert!(time.len() == 27 && time.ends_with('Z'), "{line}");
-        format!("{event}\n")
-    };
-    out.lines().map(event).collect()
-}
-
-/// Whether any text in `value` has an ESC. This has to check the parsed JSON, because an ESC is
-/// escaped in the raw JSON.
-fn has_escape(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.contains('\x1b'),
-        Value::Array(values) => values.iter().any(has_escape),
-        Value::Object(values) => values.values().any(has_escape),
-        _ => false,
-    }
-}
-
-/// Fails if any line isn't a JSON object, or has colour.
-fn json_lines(text: &str) -> Vec<Value> {
-    let parse = |line| {
-        let value: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
-        assert!(value.is_object(), "{line}");
-        assert!(!line.contains('\x1b') && !has_escape(&value), "{line:?}");
-        value
-    };
-    text.lines().map(parse).collect()
-}
+use watching::{Running, Watching};
 
 /// A repo with a worktree to add, and a workspace file that gives a warning, because one of its
 /// entries has a NUL. The file has it as a JSON escape.
@@ -106,14 +41,6 @@ fn repo_with_two_files() -> TestRepo {
     repo
 }
 
-#[cfg(unix)]
-fn press_ctrl_c(child: &Child) {
-    Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-}
-
 #[test]
 fn creates_then_reuses_a_workspace_file() {
     let repo = TestRepo::new();
@@ -122,7 +49,7 @@ fn creates_then_reuses_a_workspace_file() {
     assert_eq!((code, err.as_str()), (Some(0), ""));
     let out = without_times(&out);
     assert!(
-        out.starts_with("created mine.code-workspace (none found here or open)\nopen    "),
+        out.starts_with("created mine.code-workspace (named with -w)\nopen    "),
         "{out}"
     );
     assert!(
@@ -148,7 +75,21 @@ fn creates_then_reuses_a_workspace_file() {
 }
 
 #[test]
-fn says_what_it_removed_and_which_name_it_ignored() {
+fn running_twice_with_a_new_name_creates_then_uses_it() {
+    let repo = repo_with_two_files();
+    for (event, reason) in [("created", Value::Null), ("using", "named".into())] {
+        let (code, out, err) = vscode_worktrees(&repo, &repo.root, &["-w", "new", "--json"]);
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        let first = &json_lines(&out)[0];
+        assert_eq!(first["event"], event);
+        assert_eq!(first["reason"], reason);
+        let file = first["file"].as_str().unwrap();
+        assert!(file.ends_with("new.code-workspace"), "{file}");
+    }
+}
+
+#[test]
+fn says_what_it_removed() {
     let repo = TestRepo::new();
     let removed = repo.add_worktree("removed", "main/removed");
     let deleted = repo.add_worktree("fix/deleted", "main/fix/deleted");
@@ -166,14 +107,11 @@ fn says_what_it_removed_and_which_name_it_ignored() {
     folders.push(json!({ "path": ".claude/worktrees/left" }));
     fs::write(&file, workspace.to_string()).unwrap();
 
-    let (code, out, err) = vscode_worktrees(&repo, &repo.root, &["-w", "mine"]);
+    let (code, out, err) = vscode_worktrees(&repo, &repo.root, &[]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
     let out = without_times(&out);
     assert!(
-        out.starts_with(
-            "using   main.code-workspace (only one here, none found open)\n\
-             ignored -w mine (new files only, using main.code-workspace)\n"
-        ),
+        out.starts_with("using   main.code-workspace (only one here, none found open)\n"),
         "{out}"
     );
     assert!(
@@ -258,6 +196,33 @@ fn a_failed_sync_does_not_print_success() {
 }
 
 #[test]
+fn bad_intervals_are_bad_arguments() {
+    let repo = TestRepo::new();
+    for args in [
+        &["watch", "--interval", "0"][..],
+        &["watch", "--interval=-1"],
+        &["watch", "--interval", "1.5"],
+        &["watch", "--interval", "soon"],
+        &["watch", "--interval", "4294967296"],
+        &["watch", "--json", "--interval", "0"],
+        &["--interval", "5"],
+        &["sync", "--interval", "5"],
+        &["--interval", "5", "watch"],
+    ] {
+        let (code, out, err) = vscode_worktrees(&repo, &repo.root, args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
+        assert!(serde_json::from_str::<Value>(&err).is_err(), "{err}");
+    }
+    assert!(!repo.root.join("main.code-workspace").exists());
+
+    let (code, out, _) = vscode_worktrees(&repo, &repo.base, &["watch", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("--interval <SECONDS>"), "{out}");
+    let after = out.split_once("--interval").unwrap().1;
+    assert!(after.contains("default: 30"), "{out}");
+}
+
+#[test]
 fn prints_a_completion_script_outside_a_repo() {
     let repo = TestRepo::new();
     for args in [
@@ -331,51 +296,19 @@ fn answers_completion_requests() {
     assert!(out.contains("\x01files"), "{out:?}");
 }
 
-#[cfg(unix)]
-#[test]
-fn ctrl_c_stops_watch_mode_successfully() {
-    let repo = TestRepo::new();
-    repo.add_worktree("wt", "wt");
-    let mut child = command(&repo, &repo.root, &["watch"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    assert!(lines.any(|line| without_times(&line.unwrap()).starts_with("added ")));
-    press_ctrl_c(&child);
-    let last = lines.last().unwrap().unwrap();
-    assert_eq!(without_times(&last), "stopped watch ended, exiting\n");
-    assert!(child.wait().unwrap().success());
-}
-
 #[test]
 fn watch_mode_syncs_soon_after_worktrees_change() {
     let repo = TestRepo::new();
     let first = repo.add_worktree("first", "first");
-    let mut child = command(&repo, &repo.root, &["watch", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    // The timer gives these events too, so this can't wait forever.
-    let mut wait_for = |name| lines.any(|line| json_lines(&line.unwrap())[0]["event"] == name);
-
-    let mut found = vec![wait_for("added")];
-    let started = Instant::now();
+    let mut watching = Watching::start(&repo, &[], 3600);
+    watching.wait_for("added");
     git(&repo.root, &["worktree", "remove", first.to_str().unwrap()]);
-    found.push(wait_for("removed"));
+    watching.wait_for("removed");
     // That was the only worktree, so git also deleted the folder that lists them.
-    let listed = repo.root.join(".git/worktrees").exists();
+    assert!(!repo.root.join(".git/worktrees").exists());
     repo.add_worktree("second", "second");
-    found.push(wait_for("added"));
-    let time = started.elapsed();
-
-    child.kill().unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
-    assert_eq!((found, listed), (vec![true; 3], false));
-    assert!(time < Duration::from_secs(20), "{time:?}");
+    watching.wait_for("added");
+    watching.stop().assert_no_reports();
 }
 
 #[test]
@@ -542,7 +475,6 @@ fn a_closed_stdout_does_not_stop_the_sync() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn quiet_watch_prints_nothing_to_stdout() {
     for (args, last) in [
@@ -551,21 +483,16 @@ fn quiet_watch_prints_nothing_to_stdout() {
         (&["watch", "--json"], Some("stopped")),
     ] {
         let repo = repo_with_warning();
-        let child = command(&repo, &repo.root, args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let file = repo.root.join("a.code-workspace");
-        let start = Instant::now();
-        while !fs::read_to_string(&file).unwrap().contains("vscode-worktrees-managed") {
-            assert!(start.elapsed() < Duration::from_secs(10), "{args:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        press_ctrl_c(&child);
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(0), "{args:?}");
-        let events = json_lines(std::str::from_utf8(&output.stdout).unwrap());
+        let mut program = Running::spawn(command(&repo, &repo.root, args));
+        // The warning is sent after the write. Reading the file earlier could make the write fail
+        // on Windows.
+        let warning = program.next_err();
+        let text = fs::read_to_string(repo.root.join("a.code-workspace")).unwrap();
+        assert!(text.contains("vscode-worktrees-managed"), "{args:?}: {warning}");
+        program.press_ctrl_c();
+        let (code, out, _) = program.finish();
+        assert_eq!(code, Some(0), "{args:?}");
+        let events = json_lines(&out);
         let found = events.last().map(|event| event["event"].as_str().unwrap());
         assert_eq!(found, last, "{args:?}");
     }

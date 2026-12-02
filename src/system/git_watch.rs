@@ -19,7 +19,7 @@ enum WatchError {
     #[error("couldn't watch {} for changes", .path.display())]
     #[diagnostic(
         code(vscode_worktrees::watch::unavailable),
-        help("note: vscode-worktrees still syncs every 30 seconds")
+        help("note: vscode-worktrees still syncs on its timer")
     )]
     Unavailable {
         path: PathBuf,

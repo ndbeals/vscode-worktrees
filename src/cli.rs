@@ -11,7 +11,7 @@ use crate::ui::flags::OutputFlags;
 #[derive(Cli)]
 #[usage(bin = "vscode-worktrees", version, completion, unknown_flags = "error")]
 pub struct Cli {
-    /// Name for a new workspace file
+    /// Workspace file to use, or to create if there's no match
     #[usage(short = 'w', long, global)]
     pub workspace: Option<String>,
     #[usage(flatten)]
@@ -29,9 +29,25 @@ pub enum Commands {
     /// Sync once (default)
     #[usage(run)]
     Sync(SyncOnce),
-    /// Sync when worktrees change, and every 30 seconds, until Ctrl+C
+    /// Sync when worktrees change, and on a timer, until Ctrl+C
     Watch(Watch),
     /// Generate shell completions
     #[usage(run)]
     Completion(Completion),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timer_is_30_seconds_by_default() {
+        for (args, expected) in [(&["watch"][..], 30), (&["watch", "--interval", "5"], 5)] {
+            let args: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();
+            let Some(Commands::Watch(watch)) = Cli::parse_from(&args).unwrap().command else {
+                panic!("{args:?} isn't watch");
+            };
+            assert_eq!(watch.interval.get(), expected);
+        }
+    }
 }

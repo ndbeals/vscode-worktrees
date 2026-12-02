@@ -12,10 +12,10 @@ use crate::system::repo::check_root;
 use crate::system::vscode::VsCode;
 use crate::ui::event::{Event, Reason};
 use crate::ui::output;
-use crate::workspace::choose::{Choice, Selection, choose};
+use crate::workspace::choose::{Choice, Selection, choose, choose_named};
 use crate::workspace::create::create;
 use crate::workspace::folders::Synced;
-use crate::workspace::name::{generate, without_extension};
+use crate::workspace::name::{flag_name, generate};
 use crate::workspace::sync::Target;
 
 #[derive(Debug, Error, Diagnostic)]
@@ -35,10 +35,14 @@ pub struct Context {
 /// Checks the root, then chooses or creates its workspace file. `flag` is the `-w` value.
 pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Target> {
     check_root(root)?;
+    // With `-w`, VS Code's windows aren't read.
     let Selection {
         choice,
         folder_open,
-    } = choose(root, vscode)?;
+    } = match flag.map(flag_name).transpose()? {
+        Some(name) => choose_named(root, name)?,
+        None => choose(root, vscode)?,
+    };
 
     let using = |file: PathBuf, reason| {
         let name = display_name(root, &file);
@@ -47,18 +51,19 @@ pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Targe
             file: file.clone(),
             reason,
         });
-        report_ignored_flag(&file, name, flag);
         file
     };
     let (file, needs_opening) = match choice {
         Choice::Open(file) => (using(file, Reason::Open), false),
         Choice::Only(file) => (using(file, Reason::Only), true),
+        Choice::Named(file) => (using(file, Reason::Named), true),
         Choice::Create => {
             let name = generate(root, flag)?;
             let file = create(root, &name)?;
             output::event(&Event::Created {
                 name: display_name(root, &file),
                 file: file.clone(),
+                named: flag.is_some(),
             });
             (file, true)
         }
@@ -92,27 +97,6 @@ pub fn file_name(file: &Path) -> String {
         .unwrap_or(file.as_os_str())
         .to_string_lossy()
         .into_owned()
-}
-
-/// Says that `-w` was ignored, unless the existing file already has that name. `shown` is how
-/// the message shows the file.
-fn report_ignored_flag(file: &Path, shown: String, flag: Option<&str>) {
-    let Some(typed) = flag else {
-        return;
-    };
-    let name = file_name(file);
-    let (name, flag) = (without_extension(&name), without_extension(typed));
-    let same = if cfg!(windows) {
-        name.to_lowercase() == flag.to_lowercase()
-    } else {
-        name == flag
-    };
-    if !same {
-        output::event(&Event::FlagIgnored {
-            flag: typed.to_owned(),
-            name: shown,
-        });
-    }
 }
 
 /// Reports a sync's warnings, then what it changed.
@@ -155,11 +139,6 @@ mod tests {
         Line::Event(Event::Using { name, file, reason })
     }
 
-    fn ignored(flag: &str, name: String) -> Line {
-        let flag = flag.to_owned();
-        Line::Event(Event::FlagIgnored { flag, name })
-    }
-
     #[test]
     fn says_which_file_it_chose_and_what_to_open() {
         let repo = TestRepo::new();
@@ -175,6 +154,7 @@ mod tests {
         let created = Event::Created {
             name: name(),
             file: file.clone(),
+            named: false,
         };
         assert_eq!(lines, [Line::Event(created), open(false)]);
 
@@ -196,32 +176,58 @@ mod tests {
     }
 
     #[test]
-    fn says_when_the_name_flag_was_ignored() {
+    fn the_name_flag_decides_whatever_is_open() {
         let repo = TestRepo::new();
-        let (target, _) = prepared(&repo, Some("mine"), &[]);
-        assert_eq!(target.file, repo.root.join("mine.code-workspace"));
-        for (flag, expected) in [
-            ("mine", false),
-            ("mine.code-workspace", false),
-            ("other", true),
-            ("a/b", true),
-        ] {
-            let (_, lines) = prepared(&repo, Some(flag), &[]);
-            let ignored = lines.contains(&ignored(flag, "mine.code-workspace".to_owned()));
-            assert_eq!(ignored, expected, "{flag}");
-            let any = |line: &Line| matches!(line, Line::Event(Event::FlagIgnored { .. }));
-            assert_eq!(lines.iter().any(any), expected, "{flag}");
+        let a = repo.root.join("a.code-workspace");
+        let b = repo.root.join("b.code-workspace");
+        for file in [&a, &b] {
+            fs::write(file, "{}").unwrap();
+        }
+        let windows = [Window::Workspace(a.clone()), Window::Workspace(b.clone())];
+        let open = |file: &Path| {
+            let file = file.to_owned();
+            Line::Event(Event::Open {
+                file,
+                folder_open: false,
+            })
+        };
+
+        let (target, lines) = prepared(&repo, Some("mine"), &windows);
+        let mine = repo.root.join("mine.code-workspace");
+        assert_eq!(target.file, mine);
+        let created = Event::Created {
+            name: "mine.code-workspace".to_owned(),
+            file: mine.clone(),
+            named: true,
+        };
+        assert_eq!(lines, [Line::Event(created), open(&mine)]);
+
+        for (flag, file) in [("mine.code-workspace", &mine), ("a", &a)] {
+            let (target, lines) = prepared(&repo, Some(flag), &windows);
+            assert_eq!(target.file, *file, "{flag}");
+            let name = file_name(file);
+            let expected = [using(name, file, Reason::Named), open(file)];
+            assert_eq!(lines, expected, "{flag}");
         }
 
-        // It's shown as it was typed, and the file is shown like it is in `using`.
-        let file = repo.base.join("all.code-workspace");
-        fs::write(&file, r#"{"folders": [{"path": "main"}]}"#).unwrap();
-        let flag = "Other.code-workspace";
-        let (_, lines) = prepared(&repo, Some(flag), &[Window::Workspace(file.clone())]);
-        let name = || file.display().to_string();
-        assert_eq!(
-            lines,
-            [using(name(), &file, Reason::Open), ignored(flag, name())]
-        );
+        let before = [&a, &b].map(|file| fs::read(file).unwrap());
+        let vscode = fake(&repo.base.join("data"), &windows);
+        let error = output::capture(|| prepare(&repo.root, Some("a/b"), &vscode)).0;
+        let error = crate::ui::report::value(&*error.unwrap_err());
+        assert_eq!(error["code"], "vscode_worktrees::name::invalid");
+        assert_eq!(before, [&a, &b].map(|file| fs::read(file).unwrap()));
+    }
+
+    #[test]
+    fn a_folder_with_the_flags_name_is_left_alone() {
+        let repo = TestRepo::new();
+        let folder = repo.root.join("x.code-workspace");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inner"), "x").unwrap();
+        let vscode = fake(&repo.base.join("data"), &[]);
+        let error = output::capture(|| prepare(&repo.root, Some("x"), &vscode)).0;
+        let error = crate::ui::report::value(&*error.unwrap_err());
+        assert_eq!(error["code"], "vscode_worktrees::create::file");
+        assert!(folder.join("inner").is_file());
     }
 }

@@ -16,7 +16,8 @@ using   repo.code-workspace (open in VS Code)
 using   repo.code-workspace (only one here, none found open)
 created repo.code-workspace (none found here or open)
 open    repo.code-workspace in VS Code to see worktrees
-ignored -w mine (new files only, using repo.code-workspace)
+using   repo.code-workspace (chosen with -w)
+created repo.code-workspace (named with -w)
 
 added   ../fix-login [fix/login] (wasn't listed)
 marked  ../old-ui [old-ui] (managed until worktree is gone)
@@ -30,6 +31,8 @@ resumed syncing after 3 failures
 stopped watch ended, exiting
 ```
 
+- A later change made `-w` choose or create a file, so it's never ignored. It removed the `ignored`
+  message and the `flag_ignored` event (a breaking change), and added the `named` value to `reason`.
 - `open` adds `(folder open without it)` if the folder is already open without the workspace file.
 - `removed` says "from workspace", because `vscode-worktrees` never deletes the worktree itself. "Not a live
   worktree" is for unlisted leftovers directly in `.claude/worktrees/`. Every other removal is

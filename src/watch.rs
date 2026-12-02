@@ -24,11 +24,14 @@ pub struct Timing {
     pub recheck: Duration,
 }
 
-pub const TIMING: Timing = Timing {
-    interval: Duration::from_secs(30),
-    settle: Duration::from_millis(500),
-    recheck: Duration::from_secs(1),
-};
+/// The real waits, with the given longest wait between syncs.
+pub fn timing(interval: Duration) -> Timing {
+    Timing {
+        interval,
+        settle: Duration::from_millis(500),
+        recheck: Duration::from_secs(1),
+    }
+}
 
 /// Syncs now, then when `changes` gets a message and at least every `timing.interval`, until
 /// `stop` gets one. Fails if the first sync does, or if the workspace file or the root is deleted.
@@ -342,6 +345,29 @@ mod tests {
         let result = smol::block_on(watch(sync, no_changes(), stop, HOUR));
         result.unwrap();
         assert!(finished.load(Ordering::SeqCst));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_longest_interval_still_stops() {
+        let (send, stop) = smol::channel::bounded(1);
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let sync = {
+            let syncs = syncs.clone();
+            move || {
+                syncs.fetch_add(1, Ordering::SeqCst);
+                let send = send.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = send.try_send(());
+                });
+                Ok(quiet())
+            }
+        };
+        let started = Instant::now();
+        let timing = timing(Duration::from_secs(u32::MAX.into()));
+        smol::block_on(watch(sync, no_changes(), stop, timing)).unwrap();
+        assert_eq!(syncs.load(Ordering::SeqCst), 1);
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 

@@ -1,5 +1,8 @@
 //! `vscode-worktrees watch`.
 
+use std::num::NonZeroU32;
+use std::time::Duration;
+
 use miette::{Diagnostic, Result};
 use thiserror::Error;
 use usage_rs::{Args, RunAsyncWith};
@@ -8,7 +11,7 @@ use crate::app::{self, Context};
 use crate::system::git_watch;
 use crate::ui::event::Event;
 use crate::ui::output;
-use crate::watch::{TIMING, watch};
+use crate::watch::{timing, watch};
 use crate::workspace::sync::sync;
 
 #[derive(Debug, Error, Diagnostic)]
@@ -20,7 +23,11 @@ struct CtrlCError {
 
 /// Keeps syncing until Ctrl+C, when git's data changes and on a timer.
 #[derive(Args)]
-pub struct Watch {}
+pub struct Watch {
+    /// Longest wait between syncs, in seconds
+    #[usage(long, value_name = "SECONDS", default = "30")]
+    pub interval: NonZeroU32,
+}
 
 impl RunAsyncWith<Context> for Watch {
     type Output = Result<()>;
@@ -52,7 +59,13 @@ impl RunAsyncWith<Context> for Watch {
             synced.warnings.extend(failed);
             Ok(synced)
         };
-        watch(sync, changes, stop, TIMING).await?;
+        watch(
+            sync,
+            changes,
+            stop,
+            timing(Duration::from_secs(self.interval.get().into())),
+        )
+        .await?;
         output::event(&Event::Stopped);
         Ok(())
     }

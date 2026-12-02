@@ -20,7 +20,7 @@ look at its files. A check every 30 seconds is soon enough.
 
 - Find the right workspace file from the folder `vscode-worktrees` is run in, or create one.
 - Add live worktrees to it, and remove entries **at any location** once their worktree is gone.
-- Do this once (`vscode-worktrees`) or every 30 seconds (`vscode-worktrees watch`).
+- Do this once (`vscode-worktrees`) or on a timer, every 30 seconds by default (`vscode-worktrees watch`, `--interval`).
 - Parse the command line with `usage-rs`, read git data with gitoxide (`gix`) instead of the git
   CLI, and use `smol` where async makes sense.
 
@@ -36,7 +36,6 @@ Later:
 Not planned:
 
 - Starting automatically, or running as a background service.
-- A setting for the 30-second interval.
 - **(call)** VS Code Insiders, VSCodium and other forks, portable mode, or a custom
   `--user-data-dir`. Only stable VS Code with its default user data folder is detected.
 - **(call)** Detecting remote windows (WSL, SSH or containers). If `vscode-worktrees` runs inside a remote, VS
@@ -106,8 +105,11 @@ Two other sources were ruled out:
 | `vscode-worktrees` | Syncs once and exits. Replaces `vscode-worktrees worktrees`, which is removed. |
 | `vscode-worktrees watch` | Syncs now, then keeps checking, in the terminal, until Ctrl+C. |
 
-`-w/--workspace <name>` works with both. It only names a new file. If an existing file is used,
-`vscode-worktrees` says it ignored `-w`. **(call)** It says nothing if that file already has the requested name.
+`-w/--workspace <name>` works with both. It chooses the file with that name directly in the root, or creates it
+if there's none. It never reads VS Code's windows, so it decides whatever is open, and the choice
+table below only applies without `-w`. Names follow the disk's case rules, so `MINE` finds
+`mine.code-workspace` on Windows and macOS but not on most Linux disks. A folder with that name
+makes creating fail, and nothing is overwritten.
 
 ### Where it runs
 
@@ -228,7 +230,8 @@ In this repo, the Cargo provider would name the file `vscode-worktrees.code-work
 - If `Cargo.toml` exists but can't be read or parsed, warn and try the next provider.
 - If the `-w` value ends in `.code-workspace`, don't add the extension again. If it's empty,
   contains a path separator, or isn't a valid filename, exit with an error about `-w` instead of
-  trying the next provider. This only applies when creating a file, since `-w` is otherwise ignored.
+  trying the next provider. This is checked before anything else, so an invalid name never changes
+  any files.
 - If no provider returns a name, exit with an error that suggests `-w`.
 - The trait isn't async. The providers do at most one small file read, which can run with the other
   blocking work.
@@ -362,8 +365,8 @@ unless another removal rule applies.
 
 - It chooses, or creates, the workspace file once at startup and keeps using it. If it can't settle
   on one, it exits with a noticeable error that explains the problem.
-- It checks every 30 seconds. **(call)** The 30 seconds start after a sync finishes, so syncs never
-  overlap. A timer is enough; there's no filesystem watching.
+- It checks every 30 seconds, or every `--interval` seconds (1 or more, only after `watch`).
+  **(call)** The wait starts after a sync finishes, so syncs never overlap. A timer is enough; there's no filesystem watching.
 - **(call)** If the first sync fails, it exits with an error, since the user has just started it.
 - If the workspace file is deleted later, it exits with an error and doesn't create another.
   **(call)** It does the same if the root is deleted. If the file is missing, it checks again after
@@ -411,7 +414,7 @@ Several files in the root, none of them open:
 ```
 error: can't tell which workspace file to use
   found: a.code-workspace, b.code-workspace
-  fix:   open the one you want in VS Code, or keep only one here
+  fix:   choose one with -w <name>, open the one you want in VS Code, or keep only one here
 ```
 
 Several workspace files open for this root. **(call)** The last line is there because VS Code's
@@ -420,7 +423,7 @@ saved list can be out of date:
 ```
 error: can't tell which workspace file to use
   open:  a.code-workspace, ..\all.code-workspace
-  fix:   keep only one of these open in VS Code
+  fix:   choose one in this folder with -w <name>, or keep only one of these open in VS Code
   note:  if that's already true, click into VS Code, then run vscode-worktrees from a terminal outside it
 ```
 

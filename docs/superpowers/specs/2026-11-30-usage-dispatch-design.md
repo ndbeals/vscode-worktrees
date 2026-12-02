@@ -103,7 +103,7 @@ modules.
 #[derive(Cli)]
 #[usage(bin = "vscode-worktrees", version, completion, unknown_flags = "error")]
 pub struct Cli {
-    /// Name for a new workspace file
+    /// Workspace file to use, or to create if there's no match
     #[usage(short = 'w', long, global)]
     pub workspace: Option<String>,
     #[usage(flatten)]
@@ -118,7 +118,7 @@ pub enum Commands {
     /// Sync once (default)
     #[usage(run)]
     Sync(SyncOnce),
-    /// Sync when worktrees change, and every 30 seconds, until Ctrl+C
+    /// Sync when worktrees change, and on a timer, until Ctrl+C
     Watch(Watch),
     /// Generate shell completions
     #[usage(run)]

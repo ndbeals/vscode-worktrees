@@ -146,7 +146,7 @@ Rust version, using stand-ins for miette's types.
 - In watch mode, Ctrl+C ends with `stopped watch ended, exiting` and exit code 0. **(call)** If
   watch mode stops because of an error, only the error is printed.
 - `created`, `added`, `success` and `resumed` are green, `using`, `open`, `marked`, `checked` and
-  `stopped` are cyan, and `removed` and `ignored` are yellow. Red is only for errors. Apart from the
+  `stopped` are cyan, and `removed` is yellow. Red is only for errors. Apart from the
   dimmed timestamp, only the type is coloured.
 - Each line is `<timestamp> <type><padding> <message>`. The timestamp has the same format as in
   logs. The type is a word of up to 7 letters, padded so messages line up, and the message doesn't
@@ -168,10 +168,9 @@ Both modes get it from the same event.
 
 | `event` | When | Other fields |
 |---|---|---|
-| `using` | It uses an existing file | `file`; `reason`: `"open"` or `"only"` |
+| `using` | It uses an existing file | `file`; `reason`: `"open"`, `"only"` or `"named"` (chosen with `-w`) |
 | `created` | It creates a file | `file` |
 | `open` | The user needs to open the file | `file`; `folder_open`: whether the root is open without it |
-| `flag_ignored` | `-w` was ignored | |
 | `added`, `marked`, `removed` | Each change | `path` |
 | `up_to_date` | A single run changed nothing | `file` |
 | `recovered` | Syncing works again in watch mode | |
@@ -203,14 +202,14 @@ Errors and warnings are both miette reports on stderr. Warnings have severity `w
 vscode_worktrees::choose::several_open
 
   × can't tell which workspace file to use
-  help: keep only one of these open in VS Code:
+  help: choose one in this folder with -w <name>, or keep only one of these open in VS Code:
         a.code-workspace
         ..\all.code-workspace
         note: if that's already true, click into VS Code, then run vscode-worktrees from a terminal outside it
 ```
 
 ```json
-{"message": "can't tell which workspace file to use","code": "vscode_worktrees::choose::several_open","severity": "error","causes": [],"help": "keep only one of…","labels": [],"related": []}
+{"message": "can't tell which workspace file to use","code": "vscode_worktrees::choose::several_open","severity": "error","causes": [],"help": "choose one in this folder with -w <name>, or keep only one of…","labels": [],"related": []}
 ```
 
 - The wording and layout are examples. Each report must include the information today's message
@@ -241,8 +240,8 @@ need. The builder adds one for every other error and warning, in the same style:
 | `vscode_worktrees::repo::bare` | A bare repo | Run it from one of the repo's worktrees |
 | `vscode_worktrees::repo::not_top` | In a subfolder (a warning) | Run it from the repo root, with its path |
 | `vscode_worktrees::repo::unreadable` | Git data can't be read | |
-| `vscode_worktrees::choose::several_open` | Several matching files are open | As above |
-| `vscode_worktrees::choose::several_found` | Several files in the root, none open | Open one, or keep only one; lists them |
+| `vscode_worktrees::choose::several_open` | Several matching files are open | Choose one with `-w <name>`, or keep only one open |
+| `vscode_worktrees::choose::several_found` | Several files in the root, none open | Choose one with `-w <name>`, open one, or keep only one; lists them |
 | `vscode_worktrees::choose::windows_unknown` | VS Code's windows can't be checked (a warning) | Note: it continues as if none were open |
 | `vscode_worktrees::name::invalid` | The `-w` name isn't valid | Choose a different `-w` name |
 | `vscode_worktrees::name::none` | No name was found | Choose one with `-w <name>` |

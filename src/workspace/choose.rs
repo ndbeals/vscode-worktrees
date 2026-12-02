@@ -21,6 +21,8 @@ pub enum Choice {
     Only(PathBuf),
     /// None is open, and there are none in the root.
     Create,
+    /// The file that `-w` names.
+    Named(PathBuf),
 }
 
 #[derive(Debug, PartialEq)]
@@ -37,7 +39,8 @@ enum ChooseError {
     #[diagnostic(
         code(vscode_worktrees::choose::several_open),
         help(
-            "keep only one of these open in VS Code:\n{files}\n\
+            "choose one in this folder with -w <name>, or keep only one of these open in \
+             VS Code:\n{files}\n\
              note: if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
              outside it"
         )
@@ -46,7 +49,10 @@ enum ChooseError {
     #[error("can't tell which workspace file to use")]
     #[diagnostic(
         code(vscode_worktrees::choose::several_found),
-        help("open the one you want in VS Code, or keep only one of these here:\n{files}")
+        help(
+            "choose one with -w <name>, open the one you want in VS Code, or keep only one of \
+             these here:\n{files}"
+        )
     )]
     SeveralFound { files: String },
     #[error("couldn't read {}", .path.display())]
@@ -123,11 +129,44 @@ pub fn choose(root: &Path, vscode: &VsCode) -> Result<Selection> {
             "none is open, and it's the only one in the root",
         ),
         Choice::Create => (None, "none is open or in the root, so it needs a new one"),
+        Choice::Named(file) => (Some(file), "-w names it"),
     };
     debug!(?file, reason, "chose workspace file");
     Ok(Selection {
         choice,
         folder_open,
+    })
+}
+
+/// Chooses the file that `-w` names, without reading VS Code's windows. `name` has no extension.
+pub fn choose_named(root: &Path, name: &str) -> Result<Selection> {
+    let files = files_in_root(root)?;
+    let file_name = format!("{name}.code-workspace");
+    let path = root.join(&file_name);
+    let exact = files.iter().find(|file| {
+        file.file_name()
+            .is_some_and(|found| found == file_name.as_str())
+    });
+    let choice = match exact {
+        Some(file) => Choice::Named(file.clone()),
+        None => match fs::metadata(&path) {
+            Err(e) if is_missing(&e) => Choice::Create,
+            Err(source) => return Err(ChooseError::Unreadable { path, source }.into()),
+            // The disk says it exists under another spelling. If it isn't listed, `create` fails
+            // instead of overwriting.
+            Ok(_) => {
+                let wanted = Place::new(root, &path);
+                let same = files
+                    .iter()
+                    .find(|file| wanted.same(&Place::new(root, file)));
+                same.map_or(Choice::Create, |file| Choice::Named(file.clone()))
+            }
+        },
+    };
+    debug!(root = %root.display(), name, ?choice, "chose workspace file");
+    Ok(Selection {
+        choice,
+        folder_open: false,
     })
 }
 
@@ -307,12 +346,54 @@ mod tests {
         assert_eq!(s.pick(&[folder]), picked(Choice::Only(file), true));
     }
 
+    fn named(s: &Setup, name: &str) -> Choice {
+        let selection = choose_named(&s.root, name).unwrap();
+        assert!(!selection.folder_open);
+        selection.choice
+    }
+
+    #[test]
+    fn a_name_uses_its_own_file_or_creates_one() {
+        let s = Setup::new();
+        assert_eq!(named(&s, "a"), Choice::Create);
+        let a = s.file("root/a.code-workspace", ".");
+        assert_eq!(named(&s, "b"), Choice::Create);
+        let dotted = s.file("root/my.repo.code-workspace", ".");
+        assert_eq!(named(&s, "a"), Choice::Named(a));
+        assert_eq!(named(&s, "my.repo"), Choice::Named(dotted));
+        assert_eq!(named(&s, "my"), Choice::Create);
+    }
+
+    #[test]
+    fn a_name_follows_the_disks_case_rules() {
+        let s = Setup::new();
+        let lower = s.file("root/mine.code-workspace", ".");
+        if s.root.join("MINE.code-workspace").exists() {
+            assert_eq!(named(&s, "MINE"), Choice::Named(lower));
+        } else {
+            assert_eq!(named(&s, "MINE"), Choice::Create);
+            let upper = s.file("root/MINE.code-workspace", ".");
+            assert_eq!(named(&s, "MINE"), Choice::Named(upper));
+            assert_eq!(named(&s, "mine"), Choice::Named(lower));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_uses_a_link_not_its_target() {
+        let s = Setup::new();
+        let target = s.file("root/a.code-workspace", ".");
+        let link = s.root.join("b.code-workspace");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        assert_eq!(named(&s, "b"), Choice::Named(link));
+    }
+
     #[test]
     fn several_files_with_none_open_is_an_error() {
         let s = Setup::new();
         s.file("root/b.code-workspace", ".");
         s.file("root/a.code-workspace", ".");
-        let files = ["a.code-workspace", "b.code-workspace"].map(str::to_owned);
+        let files = ["a.code-workspace", "b.code-workspace", "-w <name>"].map(str::to_owned);
         for windows in [vec![], vec![Window::Folder(s.root.clone())]] {
             s.assert_cannot_choose(&windows, "vscode_worktrees::choose::several_found", &files);
         }
@@ -346,6 +427,7 @@ mod tests {
         let parts = [
             a.display().to_string(),
             b.display().to_string(),
+            "-w <name>".to_owned(),
             "\nnote: if that's already true, click into VS Code, then run vscode-worktrees from a terminal \
              outside it"
                 .to_owned(),
