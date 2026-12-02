@@ -1,6 +1,16 @@
 name: Test
 
-on: [push, pull_request]
+# main's pushes, and pull requests. A same-repo branch would otherwise run twice per push, once
+# for push and once for pull_request. Release looks for a passing push run on main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push to a pull request cancels its older run. Runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
