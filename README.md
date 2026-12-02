@@ -5,13 +5,11 @@ shows up as a folder in the Explorer.
 
 ## Install
 
-You need Rust and git. Clone this repo, then run this from its folder:
+You need Rust and git.
 
 ```sh
-cargo install --locked --path .
+cargo install --locked --git https://github.com/ndbeals/vscode-worktrees
 ```
-
-`rust-toolchain.toml` pins the Rust version, and rustup installs it for you.
 
 ## Use
 
