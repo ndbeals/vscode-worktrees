@@ -93,6 +93,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          # Loads mise.ci.toml, which turns sccache off: its cache wouldn't outlive the job.
+          mise_env: ci
       - run: rustup toolchain install
       - run: mise run dist -- "$TARGET"
       - name: The binary runs
