@@ -262,8 +262,14 @@ when implementation starts. Background jobs work in a worktree and commit locall
 file paths to the docs.
 
 To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` with
-`action: "keep"`, or `cd` to the root checkout), then run the merge from the root checkout.
-`main` is checked out there, so it can't be checked out or merged into from inside a worktree.
+`action: "keep"`, or `cd` to the root checkout), then run `git merge --squash <branch>` from the
+root checkout and commit. Give a branch of several commits a message that sums it up, with their
+subjects listed under `Squashes:`. `main` is checked out there, so it can't be checked out or
+merged into from inside a worktree.
+
+Never make merge commits. `main` has a GitHub ruleset that requires linear history, pull
+requests can only be squash-merged, and `git config merge.ff only` (run it once in a new clone)
+makes a plain `git merge` refuse to make one.
 
 ## Git
 
