@@ -194,6 +194,8 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
   parallel builds never wait on cargo's build lock; never share a `CARGO_TARGET_DIR` between
   worktrees. Its settings are in both files; keep them in sync. Check hits with
   `mise exec -- sccache --show-stats`.
+  CI turns it off through `mise.ci.toml` (`RUSTC_WRAPPER = ""`, loaded by `mise_env: ci`), because
+  its cache isn't kept between jobs and `Swatinem/rust-cache` restores built dependencies.
 
 ## Tasks
 

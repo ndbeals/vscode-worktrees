@@ -30,6 +30,8 @@ jobs:
           key: rustup-${{ runner.os }}-${{ steps.rust.outputs.version }}
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
+          # Loads mise.ci.toml, which turns sccache off.
+          mise_env: ci
           # mise.lock holds the exact tool versions, so other edits to mise.toml keep the cache.
           cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.lock') }}"
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.

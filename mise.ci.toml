@@ -1,0 +1,5 @@
+# Loaded in CI (mise-action sets MISE_ENV=ci). CI keeps no sccache cache between jobs, and
+# Swatinem/rust-cache already restores built dependencies, so sccache would only add overhead.
+# An empty RUSTC_WRAPPER also overrides rustc-wrapper in .cargo/config.toml.
+[env]
+RUSTC_WRAPPER = ""
