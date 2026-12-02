@@ -2,7 +2,7 @@
 
 Generated from commit messages by `mise run changelog`. Don't edit it by hand.
 
-## v0.0.1 - 2026-12-02
+## v0.1.0 - 2026-12-02
 
 ### Breaking changes
 
@@ -39,8 +39,13 @@ Generated from commit messages by `mise run changelog`. Don't edit it by hand.
 - drop bacon, add mise.lock, and update Rust to 1.100.1
 - stop the tests after 10 failures, not 1
 - cache the pinned Rust toolchain and cargo builds
-- add mise run dist for release targets
-- generate CHANGELOG.md with git-cliff
-- add a manually started release workflow
-- stop the release when a tag or release lookup fails
+- check cargo crates and GitHub Actions weekly with Dependabot
+- key the mise cache on mise.lock only
+- turn sccache off in CI
+- save caches only from main, and keep built dependencies when tests fail
+- add a manually started release workflow, with dist builds and a git-cliff changelog
+- turn sccache off in release builds too
+- add mise run prepare-release for the release steps before the workflow
+- run tests on main's pushes and pull requests, and cancel superseded PR runs
+- let the release workflow wait for Test, and start it from prepare-release
 
