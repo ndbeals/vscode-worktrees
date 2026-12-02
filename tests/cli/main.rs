@@ -114,7 +114,7 @@ fn says_what_it_removed() {
     assert_eq!((code, err.as_str()), (Some(0), ""));
     let out = without_times(&out);
     assert!(
-        out.starts_with("using   main.code-workspace (only one here, none found open)\n"),
+        out.starts_with("using   main.code-workspace (only one here)\n"),
         "{out}"
     );
     assert!(
@@ -709,7 +709,6 @@ fn verbose_logs_explain_a_run() {
 
     for message in [
         "starting",
-        "checked VS Code",
         "found workspace files",
         "chose workspace file",
         "chose name",

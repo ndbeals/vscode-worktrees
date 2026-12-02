@@ -9,10 +9,9 @@ use tracing::debug;
 
 use crate::system::paths::Place;
 use crate::system::repo::check_root;
-use crate::system::vscode::VsCode;
 use crate::ui::event::{Event, Reason};
 use crate::ui::output;
-use crate::workspace::choose::{Choice, Selection, choose, choose_named, choose_path};
+use crate::workspace::choose::{Choice, choose, choose_named, choose_path};
 use crate::workspace::create::create;
 use crate::workspace::folders::Synced;
 use crate::workspace::name::{Flag, generate, parse_flag};
@@ -29,20 +28,15 @@ enum RunError {
 pub struct Context {
     /// The `-w` value.
     pub workspace: Option<String>,
-    pub vscode: VsCode,
 }
 
 /// Checks the root, then chooses or creates its workspace file. `flag` is the `-w` value.
-pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Target> {
+pub fn prepare(root: &Path, flag: Option<&str>) -> Result<Target> {
     check_root(root)?;
-    // With `-w`, VS Code's windows aren't read.
-    let Selection {
-        choice,
-        folder_open,
-    } = match flag.map(parse_flag).transpose()? {
+    let choice = match flag.map(parse_flag).transpose()? {
         Some(Flag::Name(name)) => choose_named(root, name)?,
         Some(Flag::Path(path)) => choose_path(root, &path)?,
-        None => choose(root, vscode)?,
+        None => choose(root)?,
     };
 
     let using = |file: PathBuf, reason| {
@@ -54,10 +48,9 @@ pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Targe
         });
         file
     };
-    let (file, needs_opening) = match choice {
-        Choice::Open(file) => (using(file, Reason::Open), false),
-        Choice::Only(file) => (using(file, Reason::Only), true),
-        Choice::Named(file) => (using(file, Reason::Named), true),
+    let file = match choice {
+        Choice::Only(file) => using(file, Reason::Only),
+        Choice::Named(file) => using(file, Reason::Named),
         Choice::Create => {
             let name = generate(root, flag)?;
             let file = create(root, &name)?;
@@ -66,15 +59,10 @@ pub fn prepare(root: &Path, flag: Option<&str>, vscode: &VsCode) -> Result<Targe
                 file: file.clone(),
                 named: flag.is_some(),
             });
-            (file, true)
+            file
         }
     };
-    if needs_opening {
-        output::event(&Event::Open {
-            file: file.clone(),
-            folder_open,
-        });
-    }
+    output::event(&Event::Open { file: file.clone() });
     Ok(Target {
         root: root.to_owned(),
         file,
@@ -118,7 +106,7 @@ pub fn start(context: Context, mode: &'static str) -> Result<Target> {
     let root = env::current_dir().map_err(|source| RunError::Folder { source })?;
     let version = env!("CARGO_PKG_VERSION");
     debug!(root = %root.display(), version, mode, "starting");
-    prepare(&root, context.workspace.as_deref(), &context.vscode)
+    prepare(&root, context.workspace.as_deref())
 }
 
 #[cfg(test)]
@@ -126,13 +114,11 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::system::vscode::{Window, fake};
     use crate::test_support::TestRepo;
     use crate::ui::output::Line;
 
-    fn prepared(repo: &TestRepo, flag: Option<&str>, windows: &[Window]) -> (Target, Vec<Line>) {
-        let vscode = fake(&repo.base.join("data"), windows);
-        output::capture(|| prepare(&repo.root, flag, &vscode).unwrap())
+    fn prepared(repo: &TestRepo, flag: Option<&str>) -> (Target, Vec<Line>) {
+        output::capture(|| prepare(&repo.root, flag).unwrap())
     }
 
     fn using(name: String, file: &Path, reason: Reason) -> Line {
@@ -140,60 +126,50 @@ mod tests {
         Line::Event(Event::Using { name, file, reason })
     }
 
+    fn open(file: &Path) -> Line {
+        let file = file.to_owned();
+        Line::Event(Event::Open { file })
+    }
+
     #[test]
     fn says_which_file_it_chose_and_what_to_open() {
         let repo = TestRepo::new();
         let file = repo.root.join("main.code-workspace");
         let name = || "main.code-workspace".to_owned();
-        let open = |folder_open| {
-            let file = file.clone();
-            Line::Event(Event::Open { file, folder_open })
-        };
 
-        let (target, lines) = prepared(&repo, None, &[]);
+        let (target, lines) = prepared(&repo, None);
         assert_eq!(target.file, file);
         let created = Event::Created {
             name: name(),
             file: file.clone(),
             named: false,
         };
-        assert_eq!(lines, [Line::Event(created), open(false)]);
+        assert_eq!(lines, [Line::Event(created), open(&file)]);
 
-        let (_, lines) = prepared(&repo, None, &[Window::Folder(repo.root.clone())]);
-        assert_eq!(lines, [using(name(), &file, Reason::Only), open(true)]);
-
-        let (_, lines) = prepared(&repo, None, &[Window::Workspace(file.clone())]);
-        assert_eq!(lines, [using(name(), &file, Reason::Open)]);
+        let (_, lines) = prepared(&repo, None);
+        assert_eq!(lines, [using(name(), &file, Reason::Only), open(&file)]);
     }
 
     #[test]
-    fn shows_the_full_path_of_an_open_file_stored_elsewhere() {
+    fn shows_the_full_path_of_a_file_stored_elsewhere() {
         let repo = TestRepo::new();
         let file = repo.base.join("all.code-workspace");
         fs::write(&file, r#"{"folders": [{"path": "main"}]}"#).unwrap();
-        let (_, lines) = prepared(&repo, None, &[Window::Workspace(file.clone())]);
+        let (_, lines) = prepared(&repo, Some(file.to_str().unwrap()));
         let name = file.display().to_string();
-        assert_eq!(lines, [using(name, &file, Reason::Open)]);
+        assert_eq!(lines, [using(name, &file, Reason::Named), open(&file)]);
     }
 
     #[test]
-    fn the_name_flag_decides_whatever_is_open() {
+    fn the_name_flag_decides_among_several_files() {
         let repo = TestRepo::new();
         let a = repo.root.join("a.code-workspace");
         let b = repo.root.join("b.code-workspace");
         for file in [&a, &b] {
             fs::write(file, "{}").unwrap();
         }
-        let windows = [Window::Workspace(a.clone()), Window::Workspace(b.clone())];
-        let open = |file: &Path| {
-            let file = file.to_owned();
-            Line::Event(Event::Open {
-                file,
-                folder_open: false,
-            })
-        };
 
-        let (target, lines) = prepared(&repo, Some("mine"), &windows);
+        let (target, lines) = prepared(&repo, Some("mine"));
         let mine = repo.root.join("mine.code-workspace");
         assert_eq!(target.file, mine);
         let created = Event::Created {
@@ -204,7 +180,7 @@ mod tests {
         assert_eq!(lines, [Line::Event(created), open(&mine)]);
 
         for (flag, file) in [("mine.code-workspace", &mine), ("a", &a)] {
-            let (target, lines) = prepared(&repo, Some(flag), &windows);
+            let (target, lines) = prepared(&repo, Some(flag));
             assert_eq!(target.file, *file, "{flag}");
             let name = file_name(file);
             let expected = [using(name, file, Reason::Named), open(file)];
@@ -212,8 +188,7 @@ mod tests {
         }
 
         let before = [&a, &b].map(|file| fs::read(file).unwrap());
-        let vscode = fake(&repo.base.join("data"), &windows);
-        let error = output::capture(|| prepare(&repo.root, Some("a/"), &vscode)).0;
+        let error = output::capture(|| prepare(&repo.root, Some("a/"))).0;
         let error = crate::ui::report::value(&*error.unwrap_err());
         assert_eq!(error["code"], "vscode_worktrees::name::invalid");
         assert_eq!(before, [&a, &b].map(|file| fs::read(file).unwrap()));
@@ -225,8 +200,7 @@ mod tests {
         let folder = repo.root.join("x.code-workspace");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("inner"), "x").unwrap();
-        let vscode = fake(&repo.base.join("data"), &[]);
-        let error = output::capture(|| prepare(&repo.root, Some("x"), &vscode)).0;
+        let error = output::capture(|| prepare(&repo.root, Some("x"))).0;
         let error = crate::ui::report::value(&*error.unwrap_err());
         assert_eq!(error["code"], "vscode_worktrees::create::file");
         assert!(folder.join("inner").is_file());

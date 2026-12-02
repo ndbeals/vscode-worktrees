@@ -18,7 +18,6 @@ const RESET: &str = "\x1b[0m";
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
-    Open,
     Only,
     /// Chosen with `-w`.
     Named,
@@ -67,10 +66,9 @@ pub enum Event {
         /// Whether `-w` gave the name.
         named: bool,
     },
-    /// The user needs to open `file`. `folder_open` is whether the root is open without it.
+    /// The user needs to open `file`.
     Open {
         file: PathBuf,
-        folder_open: bool,
     },
     Added {
         entry: Entry,
@@ -114,8 +112,6 @@ struct EventJson<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<Reason>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    folder_open: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     changed: Option<bool>,
@@ -133,8 +129,7 @@ impl Event {
         match self {
             Event::Using { name, reason, .. } => {
                 let why = match reason {
-                    Reason::Open => "open in VS Code",
-                    Reason::Only => "only one here, none found open",
+                    Reason::Only => "only one here",
                     Reason::Named => "chosen with -w",
                 };
                 format!("{name} ({why})")
@@ -143,18 +138,11 @@ impl Event {
                 let why = if *named {
                     "named with -w"
                 } else {
-                    "none found here or open"
+                    "none found here"
                 };
                 format!("{name} ({why})")
             }
-            Event::Open { file, folder_open } => {
-                let without = if *folder_open {
-                    " (folder open without it)"
-                } else {
-                    ""
-                };
-                format!("{} in VS Code to see worktrees{without}", file.display())
-            }
+            Event::Open { file } => format!("{} in VS Code to see worktrees", file.display()),
             Event::Added { entry } => format!("{entry} (wasn't listed)"),
             Event::Marked { entry } => format!("{entry} (managed until worktree is gone)"),
             Event::Removed { entry, reason } => {
@@ -226,9 +214,8 @@ impl Event {
                 file: Some(file.to_string_lossy()),
                 ..event("created")
             },
-            Event::Open { file, folder_open } => EventJson {
+            Event::Open { file } => EventJson {
                 file: Some(file.to_string_lossy()),
-                folder_open: Some(*folder_open),
                 ..event("open")
             },
             Event::Added { entry } => EventJson {
@@ -284,10 +271,7 @@ mod tests {
             file: FILE.into(),
             named,
         };
-        let open = |folder_open| Event::Open {
-            file: FILE.into(),
-            folder_open,
-        };
+        let open = || Event::Open { file: FILE.into() };
         let entry = |branch: Option<&str>| Entry {
             path: "../x".to_owned(),
             branch: branch.map(str::to_owned),
@@ -318,13 +302,8 @@ mod tests {
         let done_json = |changed| json!({ "event": "done", "changed": changed });
         vec![
             (
-                using(Reason::Open),
-                "a.code-workspace (open in VS Code)",
-                json!({ "event": "using", "file": FILE, "reason": "open" }),
-            ),
-            (
                 using(Reason::Only),
-                "a.code-workspace (only one here, none found open)",
+                "a.code-workspace (only one here)",
                 json!({ "event": "using", "file": FILE, "reason": "only" }),
             ),
             (
@@ -334,7 +313,7 @@ mod tests {
             ),
             (
                 created(false),
-                "a.code-workspace (none found here or open)",
+                "a.code-workspace (none found here)",
                 json!({ "event": "created", "file": FILE }),
             ),
             (
@@ -343,14 +322,9 @@ mod tests {
                 json!({ "event": "created", "file": FILE }),
             ),
             (
-                open(false),
+                open(),
                 r"..\a.code-workspace in VS Code to see worktrees",
-                json!({ "event": "open", "file": FILE, "folder_open": false }),
-            ),
-            (
-                open(true),
-                r"..\a.code-workspace in VS Code to see worktrees (folder open without it)",
-                json!({ "event": "open", "file": FILE, "folder_open": true }),
+                json!({ "event": "open", "file": FILE }),
             ),
             (
                 added(Some("fix/x")),
@@ -497,7 +471,6 @@ mod tests {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let event = Event::Open {
             file: OsStr::from_bytes(b"a\xff").into(),
-            folder_open: false,
         };
         let json: Value = serde_json::from_str(&event.json("now")).unwrap();
         assert!(json["file"].as_str().unwrap().ends_with("a\u{fffd}"));

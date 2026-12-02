@@ -218,7 +218,8 @@ fn unknown_warnings(worktrees: Vec<Worktree>) -> Vec<Report> {
 }
 
 /// Each `folders` entry's `path`, skipping entries without one. `file` is the workspace file's
-/// full path, for errors.
+/// full path, for errors. Only tests use it now.
+#[cfg(test)]
 pub fn folder_paths(text: &str, file: &Path) -> Result<Vec<String>> {
     let (_, _root, folders) = parse(text, file)?;
     Ok(folders.elements().iter().filter_map(folder_path).collect())

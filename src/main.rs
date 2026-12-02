@@ -19,7 +19,6 @@ use usage_rs::RunAsyncWith;
 use crate::app::Context;
 use crate::cli::{Cli, Commands};
 use crate::commands::sync::SyncOnce;
-use crate::system::vscode::VsCode;
 use crate::ui::{logging, output, panics};
 
 fn main() -> ExitCode {
@@ -42,7 +41,6 @@ fn run(args: Cli) -> Result<()> {
     let command = args.command.unwrap_or(Commands::Sync(SyncOnce {}));
     let context = Context {
         workspace: args.workspace,
-        vscode: VsCode::detect(),
     };
     smol::block_on(command.run_async_with(context))
 }

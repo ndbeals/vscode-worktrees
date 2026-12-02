@@ -38,7 +38,6 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 | `src/workspace/sync.rs` | one sync, from disk to disk |
 | `src/system/repo.rs` | everything that uses `gix` |
 | `src/system/git_watch.rs` | noticing changes to git's data |
-| `src/system/vscode.rs` | whether VS Code is running, and its windows |
 | `src/system/paths.rs` | `Place`: comparing and writing paths |
 | `src/system/files.rs` | safely replacing and creating files |
 | `tests/common/mod.rs` | test repos and folder links, shared with the unit tests |
@@ -51,8 +50,8 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 | `tests/cli/once.rs` | tests of one-off runs and existing files |
 | `tests/cli/watch.rs` | tests of watch mode |
 
-- `ui` is what the user types and sees, `workspace` is the workspace file, and `system` is git, VS
-  Code and the disk. Outside tests, `ui` uses neither of the others, `system` only uses `ui`, and
+- `ui` is what the user types and sees, `workspace` is the workspace file, and `system` is git and
+  the disk. Outside tests, `ui` uses neither of the others, `system` only uses `ui`, and
   `workspace` can use both. None of them uses `app`, `cli`, `commands` or `watch`. Each `mod.rs`
   only lists its modules, with no re-exports.
 - Each command is a struct with a `RunAsyncWith<Context>` impl, or `RunWith<Context>` and
@@ -62,17 +61,15 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 - Git, read through `gix` and never the CLI, decides what's a worktree. Never scan directories to
   find them: deleted worktrees can leave folders behind. Don't use `gix`'s `is_prunable()`, because
   it treats a failed read as gone. Failed reads never remove entries.
-- Syncing must run from the top of a checkout. It uses the workspace file VS Code has open for that
-  folder, then the only one there, or creates one. If it can't tell which to use, it stops with an
-  error. Linked worktree roots have no special handling yet.
-- `-w` chooses the file with that name in the top folder, or creates it. It's checked before any
-  VS Code code and never uses it, and names follow the disk's case rules. One leading `./`, or `.\`
+- Syncing must run from the top of a checkout. It uses the only workspace file there, or creates
+  one. If there are several, it stops with an error. It never reads VS Code's data or checks
+  whether VS Code is running. Linked worktree roots have no special handling yet.
+- `-w` chooses the file with that name in the top folder, or creates it. Names follow the disk's
+  case rules. One leading `./`, or `.\`
   on Windows, is allowed, because tab completion adds it. A value with a folder, or an absolute
   path, names an existing file anywhere; it's an error if there's none, because new files need a
-  plain name. VS Code's windows only matter without `-w`. Its completion suggests
+  plain name. Its completion suggests
   `*.code-workspace` files and folders (`value_hint` with `extensions`); the shell does the listing.
-- VS Code's window list comes from its `storage.json`, which can be out of date. It only counts if
-  VS Code is running.
 - Watch mode syncs soon after git's shared data shows a worktree being added, moved or removed, or
   its `config` changes. It also syncs on a timer, because deleting a worktree's folder by hand
   doesn't change git's data. The timer is 30 seconds, or `watch --interval <SECONDS>` (whole
@@ -129,7 +126,7 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 - Logs are `tracing` events, not spans, with paths and other values in fields. Logging never
   changes a decision. `RUST_LOG` targets can use the program's name, `vscode-worktrees`, for the
   crate's, `vscode_worktrees`.
-- Tests never use real VS Code data or real workspace files. Running `vscode-worktrees` in a real
+- Tests never use real workspace files. Running `vscode-worktrees` in a real
   repo changes its files, so try it in a temporary one.
 - Tests get the paths of worktrees outside the repo from git, with `listed_path`. Don't build them
   from the temporary folder's path, because it can be written in two ways: `/var` and

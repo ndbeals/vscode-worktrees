@@ -83,7 +83,7 @@ fn assert_starts(
     let file = Path::new(first["file"].as_str().unwrap());
     assert_eq!(file.file_name().unwrap(), file_name.as_str());
     assert_eq!(second["event"], "open", "{ended:#?}");
-    assert_eq!(second["folder_open"], false, "{ended:#?}");
+    assert!(second.get("folder_open").is_none(), "{ended:#?}");
     assert_eq!(second["file"], first["file"], "{ended:#?}");
     let events = ended.events.iter();
     let paths: Vec<_> = events
@@ -264,26 +264,4 @@ fn an_invalid_name_changes_nothing(
     let before = exclude();
     assert_fails(&repo, &repo.root, Some(name), mode, code);
     assert_eq!(exclude(), before);
-}
-
-#[rstest]
-fn a_name_never_reads_vscode_data(#[values(Mode::Once, Mode::Watch)] mode: Mode) {
-    let repo = TestRepo::new();
-    write_existing(&repo, "first");
-    // Windows and Linux use the first one, and macOS uses the second.
-    for data in ["Code", "Library/Application Support/Code"] {
-        let data = repo.base.join("no-vscode").join(data);
-        fs::create_dir_all(&data).unwrap();
-        fs::write(data.join("code.lock"), "?").unwrap();
-    }
-    // This shows that reading the data would give a warning.
-    let ended = assert_starts(&repo, None, mode, ("first", Some("only")), &[]);
-    assert_only_report(
-        &ended,
-        "warning",
-        "vscode_worktrees::choose::windows_unknown",
-    );
-
-    let chosen = ("first", Some("named"));
-    assert_starts(&repo, Some("first"), mode, chosen, &[]).assert_no_reports();
 }

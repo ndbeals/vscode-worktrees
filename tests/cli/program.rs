@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use crate::common::TestRepo;
 
-/// `vscode-worktrees`, with VS Code's data folder pointed at an empty place, and without any
-/// variables that change its output.
+/// `vscode-worktrees`, with its home and config folders pointed at an empty place, and without
+/// any variables that change its output.
 pub fn command(repo: &TestRepo, dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vscode-worktrees"));
     command.args(args);
@@ -18,7 +18,7 @@ pub fn command(repo: &TestRepo, dir: &Path, args: &[&str]) -> Command {
 pub fn isolated(mut command: Command, repo: &TestRepo, dir: &Path) -> Command {
     command.current_dir(dir);
     for name in ["APPDATA", "HOME", "XDG_CONFIG_HOME"] {
-        command.env(name, repo.base.join("no-vscode"));
+        command.env(name, repo.base.join("empty-home"));
     }
     for name in [
         "RUST_LOG",
