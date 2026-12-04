@@ -1,11 +1,15 @@
 # vscode-worktrees
 
+[![Test](https://github.com/ndbeals/vscode-worktrees/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/ndbeals/vscode-worktrees/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/ndbeals/vscode-worktrees)](https://github.com/ndbeals/vscode-worktrees/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/github/license/ndbeals/vscode-worktrees)](LICENSE)
+
 Keeps a VS Code `.code-workspace` file in sync with your repo's git worktrees, so every worktree
 shows up as a folder in the Explorer.
 
 ## Install
 
-Download the archive for your system from the
+Download the archive for your system (Linux, macOS or Windows, on x86_64 or ARM64) from the
 [latest release](https://github.com/ndbeals/vscode-worktrees/releases/latest), and put
 `vscode-worktrees` somewhere on your `PATH`. Or install it with [mise](https://mise.jdx.dev):
 
@@ -13,7 +17,14 @@ Download the archive for your system from the
 mise use -g github:ndbeals/vscode-worktrees
 ```
 
-Or build it yourself, with Rust and git:
+Or with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads a release
+archive too:
+
+```sh
+cargo binstall --git https://github.com/ndbeals/vscode-worktrees vscode-worktrees
+```
+
+Or build it yourself, with Rust 1.100 or newer:
 
 ```sh
 cargo install --locked --git https://github.com/ndbeals/vscode-worktrees
@@ -54,20 +65,24 @@ Give it a path, such as `-w ../shared.code-workspace`, to use an existing file s
 
 ## What it changes
 
-- Only the workspace file's `folders` list. Comments, formatting and settings are kept.
-- Entries it adds are marked `"vscode-worktrees-managed": true`, and removed once their worktree
-  is gone. Folders you added yourself are left alone, unless git still lists them as a gone
-  worktree, or they're directly under `.claude/worktrees/` (Claude Code's worktrees) and gone.
+- In the workspace file, only the `folders` list. Comments, formatting and settings are kept.
+- Nothing else, except the ignore rule for a file it creates (see above).
+- Every worktree's entry is marked `"vscode-worktrees-managed": true`, whether it added the entry
+  or you did, and removed once the worktree is gone. A marked entry stays if it's a live worktree
+  of another repo, so repos can share a workspace file.
+- Other folders are left alone, unless git still lists them as a gone worktree, or they're
+  directly under `.claude/worktrees/` (Claude Code's worktrees) and not a live worktree.
 - It never creates or removes worktrees, and never changes `.gitignore`.
 
 ## Options
 
 | Flag | Does |
 |---|---|
-| `-w`, `--workspace <FILE>` | Workspace file to use, or to create |
-| `--json` | Write events, warnings, errors and logs as JSON lines, for scripts |
+| `-w`, `--workspace <name>` | Workspace file to use, or to create. See above. |
+| `--json` | For scripts: events as JSON lines on stdout; warnings, errors and logs as JSON on stderr. Bad arguments (exit code 2) are still plain text. |
 | `-q`, `--quiet` | Hide normal output, but not errors and warnings |
-| `-v`, `-vv` | Log why it does things. `RUST_LOG` also works. |
+| `-v`, `-vv` | Log why it does things. Can't be used with `-q`. Without it, `RUST_LOG` works. |
+| `--log-format <pretty\|json>` | Format for logs only. The default is `json` with `--json`, otherwise `pretty`. |
 | `--color`, `--no-color` | Override the automatic choice. `NO_COLOR` is respected. |
 
 Flags can go before or after `sync` or `watch`. It exits with 0 on success, 2 for bad arguments,
