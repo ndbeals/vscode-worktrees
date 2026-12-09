@@ -28,7 +28,7 @@ usage-rs = { version = "7.4.1", features = ["completions"] }
 rstest = { version = "0.29.1", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_System_Console", "Win32_System_Threading"] }
 
 # Makes a smaller program, but release builds take longer.
 [profile.release]
