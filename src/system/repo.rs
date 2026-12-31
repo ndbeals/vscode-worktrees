@@ -590,6 +590,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_repos_that_use_sha256() {
+        let repo = TestRepo::new();
+        let root = repo.base.join("sha256");
+        let init = ["init", "-q", "--object-format=sha256", "sha256"];
+        git(&repo.base, &init);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&root, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
+        // The index holds hashes too, and checking the ignore rules reads it.
+        fs::write(root.join(".gitignore"), "*.code-workspace\n").unwrap();
+        git(&root, &["add", ".gitignore"]);
+
+        check_root(&root).unwrap();
+        let found = snapshot(&root).unwrap();
+        let wt = repo.base.join("wt");
+        assert!(matches!(state_of(&found, &wt), Some(State::Live)));
+        assert_eq!(branch_of(&found, &wt), Some("wt"));
+        assert!(matches!(checkout_state(&place(&wt)), State::Live));
+        assert!(is_ignored(&root, "a.code-workspace").unwrap());
+        assert!(!is_ignored(&root, "a.txt").unwrap());
+    }
+
+    #[test]
     fn unreadable_git_data_fails_the_whole_snapshot() {
         let repo = TestRepo::new();
         repo.add_worktree("wt", "wt");
