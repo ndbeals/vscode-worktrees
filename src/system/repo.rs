@@ -153,13 +153,14 @@ pub fn check_root(root: &Path) -> Result<()> {
 pub fn snapshot(root: &Path) -> Result<Snapshot> {
     // Unlike `discover`, this never searches parent folders.
     let repo = gix::open(root).map_err(|e| unreadable(root, git_error(&e)))?;
-    // `gix`'s `main_repo` treats a submodule's linked worktree as the main checkout.
-    let main = if repo.git_dir() == repo.common_dir() {
-        repo.clone()
-    } else {
+    let in_submodule = repo.kind() == gix::repository::Kind::Submodule;
+    let main = if in_submodule && repo.git_dir() != repo.common_dir() {
+        // Here, `main_repo` would give this linked worktree instead of the submodule's checkout.
         gix::open(repo.current_dir().join(repo.common_dir()))
-            .map_err(|e| unreadable(root, git_error(&e)))?
+    } else {
+        repo.main_repo()
     };
+    let main = main.map_err(|e| unreadable(root, git_error(&e)))?;
     let worktrees = list_worktrees(&repo, |proxy| read_branch(&repo, proxy))?;
     for Worktree { place, state, .. } in &worktrees {
         let (path, state) = (place.path().display(), state.label());
