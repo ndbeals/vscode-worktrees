@@ -153,9 +153,14 @@ pub fn check_root(root: &Path) -> Result<()> {
 pub fn snapshot(root: &Path) -> Result<Snapshot> {
     // Unlike `discover`, this never searches parent folders.
     let repo = gix::open(root).map_err(|e| unreadable(root, git_error(&e)))?;
-    let main = repo
-        .main_repo()
-        .map_err(|e| unreadable(root, git_error(&e)))?;
+    let in_submodule = repo.kind() == gix::repository::Kind::Submodule;
+    let main = if in_submodule && repo.git_dir() != repo.common_dir() {
+        // Here, `main_repo` would give this linked worktree instead of the submodule's checkout.
+        gix::open(repo.current_dir().join(repo.common_dir()))
+    } else {
+        repo.main_repo()
+    };
+    let main = main.map_err(|e| unreadable(root, git_error(&e)))?;
     let worktrees = list_worktrees(&repo, |proxy| read_branch(&repo, proxy))?;
     for Worktree { place, state, .. } in &worktrees {
         let (path, state) = (place.path().display(), state.label());
@@ -599,6 +604,29 @@ mod tests {
         fs::remove_file(&gitdir).unwrap();
         fs::create_dir(&gitdir).unwrap(); // gix silently skips this one
         assert!(snapshot(&repo.root).is_err());
+    }
+
+    #[test]
+    fn a_submodule_has_its_own_main_checkout_and_worktrees() {
+        let (repo, library) = (TestRepo::new(), TestRepo::new());
+        let url = library.root.to_str().unwrap().replace('\\', "/");
+        let allow = "protocol.file.allow=always";
+        git(
+            &repo.root,
+            &["-c", allow, "submodule", "add", "-q", &url, "sub"],
+        );
+        let (sub, wt) = (repo.root.join("sub"), repo.base.join("wt"));
+        git(&sub, &["worktree", "add", "-q", "-b", "wt", "../../wt"]);
+
+        for root in [&sub, &wt] {
+            check_root(root).unwrap();
+            let found = snapshot(root).unwrap();
+            assert!(found.main.as_ref().unwrap().same(&place(&sub)), "{found:?}");
+            assert!(matches!(state_of(&found, &wt), Some(State::Live)));
+        }
+        assert!(snapshot(&repo.root).unwrap().worktrees.is_empty());
+        assert!(matches!(checkout_state(&place(&wt)), State::Live));
+        assert!(matches!(checkout_state(&place(&sub)), State::Gone));
     }
 
     #[test]
