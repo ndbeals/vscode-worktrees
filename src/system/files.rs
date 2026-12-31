@@ -49,13 +49,13 @@ pub fn retry_edit<T, E>(
 ///
 /// If another program has the file open, this tries again for up to `IN_USE_WAIT`.
 pub fn replace(file: &Path, expected: &[u8], contents: &[u8]) -> io::Result<bool> {
-    let file = match fs::canonicalize(file) {
+    let found = fs::canonicalize(file).and_then(|file| Ok((fs::metadata(&file)?, file)));
+    let (metadata, file) = match found {
         Err(e) if is_missing(&e) => return Ok(false),
-        file => file?,
+        found => found?,
     };
     let mut temp = write_beside(&file, contents, &mut Builder::new())?;
-    temp.as_file()
-        .set_permissions(fs::metadata(&file)?.permissions())?;
+    temp.as_file().set_permissions(metadata.permissions())?;
     let deadline = Instant::now() + IN_USE_WAIT;
     loop {
         // Check this before every try, because a program that has the file open can be saving it.
