@@ -77,8 +77,9 @@ impl Synced {
 /// stays as it is.
 ///
 /// `file` is the workspace file's full path, for errors, and `folder` is its folder. A `true`
-/// marker doesn't say which repo its entry belongs to, so `other_repo` checks for another repo's
-/// live worktree before a marked entry is removed.
+/// marker doesn't say which repo its entry belongs to, and `.claude/worktrees` can hold any repo's
+/// worktrees, so `other_repo` checks for another repo's live worktree before removing an entry for
+/// either reason.
 pub fn sync_folders(
     text: &str,
     file: &Path,
@@ -135,7 +136,7 @@ pub fn sync_folders(
             continue;
         }
 
-        let in_claude_worktrees = || match (&claude_worktrees, place.parent()) {
+        let in_claude_worktrees = match (&claude_worktrees, place.parent()) {
             (Some(claude_worktrees), Some(parent)) => parent.same(claude_worktrees),
             _ => false,
         };
@@ -143,11 +144,12 @@ pub fn sync_folders(
         // Why to remove it, for logs and for the user, or why to keep it.
         let decision = if gone.is_some() {
             Ok(("git lists its worktree as gone", Removal::WorktreeGone))
-        } else if in_claude_worktrees() {
-            let reason = "it's in .claude/worktrees, but isn't a live worktree";
-            Ok((reason, Removal::NotLive))
-        } else if is_marked(&entry) {
+        } else if in_claude_worktrees || is_marked(&entry) {
             match other_repo(&place) {
+                State::Gone if in_claude_worktrees => Ok((
+                    "it's in .claude/worktrees, but isn't a live worktree",
+                    Removal::NotLive,
+                )),
                 State::Gone => Ok((
                     "it's marked, and its worktree is gone",
                     Removal::WorktreeGone,
@@ -677,16 +679,23 @@ mod tests {
 
     #[test]
     fn keeps_entries_that_are_live_or_unknown_in_another_repo() {
-        let text = r#"{"folders": [{ "path": "../b", "vscode-worktrees-managed": true }]}"#;
-        let live = sync_with(text, vec![], || State::Live);
-        assert!(!live.changed() && live.warnings.is_empty());
-        let unknown = sync_with(text, vec![], denied);
-        assert!(!unknown.changed());
-        assert_denied(
-            &unknown.warnings,
-            "vscode_worktrees::sync::owner_unknown",
-            "../b",
-        );
+        for (text, path) in [
+            (
+                r#"{"folders": [{ "path": "../b", "vscode-worktrees-managed": true }]}"#,
+                "../b",
+            ),
+            (
+                r#"{"folders": [{ "path": ".claude/worktrees/b" }]}"#,
+                ".claude/worktrees/b",
+            ),
+        ] {
+            let live = sync_with(text, vec![], || State::Live);
+            assert!(!live.changed() && live.warnings.is_empty());
+            let unknown = sync_with(text, vec![], denied);
+            assert!(!unknown.changed());
+            let code = "vscode_worktrees::sync::owner_unknown";
+            assert_denied(&unknown.warnings, code, path);
+        }
     }
 
     #[test]

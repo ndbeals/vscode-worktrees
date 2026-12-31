@@ -71,7 +71,7 @@ Give it a path, such as `-w ../shared.code-workspace`, to use an existing file s
   or you did, and removed once the worktree is gone. A marked entry stays if it's a live worktree
   of another repo, so repos can share a workspace file.
 - Other folders are left alone, unless git still lists them as a gone worktree, or they're
-  directly under `.claude/worktrees/` (Claude Code's worktrees) and not a live worktree.
+  directly under `.claude/worktrees/` (Claude Code's worktrees) and not a live worktree of any repo.
 - It never creates or removes worktrees, and never changes `.gitignore`.
 
 ## Options
