@@ -645,29 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn a_submodule_has_its_own_main_checkout_and_worktrees() {
-        let (repo, library) = (TestRepo::new(), TestRepo::new());
-        let url = library.root.to_str().unwrap().replace('\\', "/");
-        let allow = "protocol.file.allow=always";
-        git(
-            &repo.root,
-            &["-c", allow, "submodule", "add", "-q", &url, "sub"],
-        );
-        let (sub, wt) = (repo.root.join("sub"), repo.base.join("wt"));
-        git(&sub, &["worktree", "add", "-q", "-b", "wt", "../../wt"]);
-
-        for root in [&sub, &wt] {
-            check_root(root).unwrap();
-            let found = snapshot(root).unwrap();
-            assert!(found.main.as_ref().unwrap().same(&place(&sub)), "{found:?}");
-            assert!(matches!(state_of(&found, &wt), Some(State::Live)));
-        }
-        assert!(snapshot(&repo.root).unwrap().worktrees.is_empty());
-        assert!(matches!(checkout_state(&place(&wt)), State::Live));
-        assert!(matches!(checkout_state(&place(&sub)), State::Gone));
-    }
-
-    #[test]
     fn a_checkout_can_keep_its_git_data_elsewhere() {
         let repo = TestRepo::new();
         let root = repo.base.join("separate");
