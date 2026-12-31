@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 anstream = "1.0.0"
 ctrlc = "3.5.3"
-gix = { version = "0.91.0", default-features = false, features = ["sha1", "excludes", "parallel"] }
+gix = { version = "0.91.0", default-features = false, features = ["sha1", "sha256", "excludes", "parallel"] }
 jsonc-parser = { version = "0.34.0", features = ["cst"] }
 miette = { version = "7.6.0", features = ["fancy"] }
 notify = "9.0.0"
