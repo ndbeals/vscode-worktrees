@@ -6,9 +6,9 @@ use std::{fs, io};
 use miette::{Diagnostic, Report};
 use tracing::debug;
 
-use crate::system::files::replace;
+use crate::system::files::{replace, retry_edit};
 use crate::system::paths::{Place, is_missing};
-use crate::system::repo::{checkout_state, snapshot};
+use crate::system::repo::{State, checkout_state, snapshot};
 use crate::workspace::folders::{Synced, sync_folders};
 
 /// What to sync.
@@ -76,8 +76,26 @@ enum DiskError {
 }
 
 /// Reads git and the workspace file, and writes the file if anything changed. If this fails, the
-/// file isn't changed.
+/// file isn't changed. If another program saves the file in the meantime, this starts over instead of
+/// undoing that save.
 pub fn sync(target: &Target) -> Result<Synced, SyncError> {
+    sync_with(target, &checkout_state)
+}
+
+/// `other_repo` is `checkout_state`, except in tests.
+fn sync_with(target: &Target, other_repo: &dyn Fn(&Place) -> State) -> Result<Synced, SyncError> {
+    let synced = retry_edit(|| try_sync(target, other_repo))?;
+    synced.map_err(|source| {
+        let file = target.file.clone();
+        Report::from(DiskError::Write { file, source }).into()
+    })
+}
+
+/// One try. Gives `None`, and writes nothing, if the file changed after this read it.
+fn try_sync(
+    target: &Target,
+    other_repo: &dyn Fn(&Place) -> State,
+) -> Result<Option<Synced>, SyncError> {
     let Target { root, file } = target;
     match fs::metadata(root) {
         Err(e) if is_missing(&e) => return Err(Gone::Root(root.clone()).into()),
@@ -97,21 +115,26 @@ pub fn sync(target: &Target) -> Result<Synced, SyncError> {
             Report::from(DiskError::Read { file, source })
         })?,
     };
-    let synced = sync_folders(&text, file, &folder, repo, &checkout_state)?;
+    let synced = sync_folders(&text, file, &folder, repo, other_repo)?;
     if synced.changed() {
-        replace(file, synced.text.as_bytes()).map_err(|source| {
+        let replaced = replace(file, text.as_bytes(), synced.text.as_bytes());
+        let replaced = replaced.map_err(|source| {
             let file = file.clone();
             Report::from(DiskError::Write { file, source })
         })?;
+        if !replaced {
+            return Ok(None);
+        }
         debug!(file = %file.display(), "wrote workspace file");
     } else {
         debug!(file = %file.display(), "workspace file unchanged");
     }
-    Ok(synced)
+    Ok(Some(synced))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs::File;
     use std::time::{Duration, SystemTime};
 
@@ -157,6 +180,49 @@ mod tests {
             fs::read_to_string(&target.file).unwrap(),
             sync(&target).unwrap().text
         );
+    }
+
+    #[test]
+    fn keeps_what_another_program_saves_during_a_sync() {
+        let repo = TestRepo::new();
+        repo.add_worktree("wt", "wt");
+        let target = target(&repo, repo.root.join("a.code-workspace"));
+        let old = r#"{"folders": [{"path": "../old", "vscode-worktrees-managed": true}], "n": 0}"#;
+        fs::write(&target.file, old).unwrap();
+        // This is called after the file is read, and before it's written.
+        let saves = Cell::new(0);
+        let save_twice = |_: &Place| {
+            if saves.get() < 2 {
+                saves.set(saves.get() + 1);
+                let saved = old.replace("0", &saves.get().to_string());
+                fs::write(&target.file, saved).unwrap();
+            }
+            State::Gone
+        };
+        let synced = sync_with(&target, &save_twice).unwrap();
+        assert_eq!((synced.added.len(), synced.removed.len()), (1, 1));
+        let text = fs::read_to_string(&target.file).unwrap();
+        assert_eq!(text, synced.text);
+        assert!(text.contains(r#""n": 2"#), "{text}");
+    }
+
+    #[test]
+    fn gives_up_if_another_program_keeps_saving() {
+        let repo = TestRepo::new();
+        let target = target(&repo, repo.root.join("a.code-workspace"));
+        let old = r#"{"folders": [{"path": "../old", "vscode-worktrees-managed": true}]}"#;
+        fs::write(&target.file, old).unwrap();
+        let keep_saving = |_: &Place| {
+            let text = fs::read_to_string(&target.file).unwrap();
+            fs::write(&target.file, text + "\n").unwrap();
+            State::Gone
+        };
+        let error = value(&*Report::from(
+            sync_with(&target, &keep_saving).unwrap_err(),
+        ));
+        assert_eq!(error["code"], "vscode_worktrees::workspace::write");
+        let text = fs::read_to_string(&target.file).unwrap();
+        assert_eq!(text.trim_end(), old);
     }
 
     #[test]

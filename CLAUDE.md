@@ -95,7 +95,10 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
 - The file is JSONC. Edit it through `jsonc-parser`'s CST so comments, formatting and settings
   survive; never parse and re-serialize it. A one-line entry is marked through its raw `path` value,
   because `append` would spread it over several lines.
-- Files are replaced in one step, so a write never leaves one partly written. Windows won't replace a
+- Files are replaced in one step, so a write never leaves one partly written. `replace` first checks
+  that the file still has the contents the edit was based on. If another program saved it since,
+  the sync or edit starts over from the new contents instead of undoing that save. Known limit: a
+  save in the moment between that check and the replacement is still lost. Windows won't replace a
   file that another program has open, so `replace` keeps trying for up to a second. Symlinks and Unix
   permission bits are kept. Known limit: on Windows, a file's own access rules (ACL) and attributes
   such as Hidden are lost.

@@ -51,24 +51,30 @@ pub fn create(root: &Path, name: &str) -> Result<PathBuf> {
 }
 
 fn add_rule(exclude: &Path, rule: &str) -> Result<()> {
-    let added = match fs::read(exclude) {
-        Ok(existing) => {
-            let updated = with_rule(&existing, rule);
-            if updated == existing {
-                return Ok(());
-            }
-            files::replace(exclude, &updated)
-        }
-        Err(e) if is_missing(&e) => exclude
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| files::create_new(exclude, &with_rule(b"", rule))),
-        Err(e) => Err(e),
-    };
+    let added = files::retry_edit(|| try_add_rule(exclude, rule)).flatten();
     added.map_err(|source| {
         let exclude = exclude.to_owned();
         CreateError::Exclude { exclude, source }.into()
     })
+}
+
+/// Gives `None`, and writes nothing, if another program changed the file after this read it.
+fn try_add_rule(exclude: &Path, rule: &str) -> io::Result<Option<()>> {
+    match fs::read(exclude) {
+        Ok(existing) => {
+            let updated = with_rule(&existing, rule);
+            if updated == existing {
+                return Ok(Some(()));
+            }
+            let replaced = files::replace(exclude, &existing, &updated)?;
+            Ok(replaced.then_some(()))
+        }
+        Err(e) if is_missing(&e) => {
+            exclude.parent().map_or(Ok(()), fs::create_dir_all)?;
+            files::create_new(exclude, &with_rule(b"", rule)).map(Some)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The gitignore rule for a file at the top of a checkout.
