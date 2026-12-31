@@ -645,6 +645,27 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_can_keep_its_git_data_elsewhere() {
+        let repo = TestRepo::new();
+        let root = repo.base.join("separate");
+        git(
+            &repo.base,
+            &["init", "-q", "--separate-git-dir", "data", "separate"],
+        );
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&root, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
+
+        check_root(&root).unwrap();
+        let found = snapshot(&root).unwrap();
+        assert!(
+            found.main.as_ref().unwrap().same(&place(&root)),
+            "{found:?}"
+        );
+        let wt = repo.base.join("wt");
+        assert!(matches!(state_of(&found, &wt), Some(State::Live)));
+    }
+
+    #[test]
     fn finds_a_relative_worktree_through_a_link_to_the_root() {
         let repo = TestRepo::new();
         git(

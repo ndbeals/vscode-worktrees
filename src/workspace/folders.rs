@@ -388,6 +388,15 @@ mod tests {
     }
 
     #[test]
+    fn keeps_windows_line_endings() {
+        let text = ONLY_ROOT.replace('\n', "\r\n");
+        let added = sync(&text, &["a", "b"]);
+        let expected = sync(ONLY_ROOT, &["a", "b"]).text.replace('\n', "\r\n");
+        assert_eq!(added.text, expected);
+        assert_eq!(sync(&added.text, &[]).text, text);
+    }
+
+    #[test]
     fn a_worktree_outside_the_repo_gets_its_full_path() {
         let synced = sync(ONLY_ROOT, &["/elsewhere/a"]);
         assert_eq!(paths(&synced.added), ["/elsewhere/a"]);
