@@ -84,6 +84,7 @@ call `vscode-worktrees`, `-v`/`-vv` and `--log-format` control logs, `-q` hides 
   worktree is gone, a marked entry is removed wherever it is, unless it's a live worktree of another
   repo, since repos can share a workspace file. Entries directly under the main checkout's
   `.claude/worktrees/`, and worktrees git still lists as gone, are removed even without the marker.
+  An entry in `.claude/worktrees/` stays if it's another repo's live worktree, or can't be checked.
   All other folders belong to the user.
 - Syncing only edits the workspace file and, when creating one, the repo's shared `info/exclude`.
   `vscode-worktrees completion <shell>` works anywhere, and only writes a file (the shell's
